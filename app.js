@@ -517,7 +517,9 @@ function drawEntries() {
   const now = today().slice(0, 7), src = listOf(fIn);
   if (fMonth === null) fMonth = now;
   if (fCat && !catOf(fCat)) fCat = "";
-  const months = [...new Set([...MONTHS, now, ...src.map(e => e.date.slice(0, 7)), ...(fMonth ? [fMonth] : [])])].sort();
+  const oneMonth = fMonth.length === 7; // filtr: miesiąc, cały rok albo wszystko
+  const months = [...new Set([...MONTHS, now, ...src.map(e => e.date.slice(0, 7)), ...(oneMonth ? [fMonth] : [])])].sort();
+  const years = [...new Set([...src.map(e => e.date.slice(0, 4)), ...(fMonth && !oneMonth ? [fMonth] : [])])].sort();
   const inMonth = src.filter(e => !fMonth || e.date.startsWith(fMonth)).sort(byNewest);
   const used = S.categories.map(c => ({ c, sum: total(inMonth.filter(e => e.cat === c.id)) })).filter(x => x.sum || x.c.id === fCat).sort((a, b) => b.sum - a.sum);
   const sumBox = h("b"), box = h("div");
@@ -537,21 +539,23 @@ function drawEntries() {
   const kind = (x, text) => h("button", { type: "button", "aria-pressed": String(fIn === x), onclick: () => { if (fIn === x) return; fIn = x; fCat = fText = ""; render(true); } }, text);
   fill();
   return [
+    fBack !== null && h("button", { className: "link", type: "button", onclick: () => { const y = fBack; go("podsumowanie"); scrollTo(0, y); } }, "‹ Wróć do podsumowania"),
     h("h1", null, fIn ? "Przychody" : "Wydatki"),
     h("div", { className: "chips pick seg", role: "group", "aria-label": "Co pokazać" }, kind(false, "Wydatki"), kind(true, "Przychody")),
     h("div", { className: "two filters" },
       h("label", null, "Miesiąc", h("select", { onchange: e => { fMonth = e.target.value; render(true); } },
-        h("option", { value: "", selected: !fMonth }, "Wszystkie"), months.map(m => h("option", { value: m, selected: m === fMonth }, full(m))))),
+        h("option", { value: "", selected: !fMonth }, "Wszystkie"), years.map(y => h("option", { value: y, selected: y === fMonth }, "cały rok " + y)), months.map(m => h("option", { value: m, selected: m === fMonth }, full(m))))),
       h("label", null, "Szukaj", search)),
     used.length > 0 && h("div", { className: "chips pick slide", role: "group", "aria-label": "Filtr kategorii" }, used.map(({ c, sum }) => h("button", { type: "button", "aria-pressed": String(c.id === fCat), "data-key": "f" + c.id,
       onclick: () => { fCat = fCat === c.id ? "" : c.id; render(true); } }, c.name + " ", h("b", null, zl(sum))))),
     h("div", { className: "sec" }, h("h2", null, fIn ? "Razem wpisane" : "Razem"), sumBox),
     wait > 0 && h("p", { className: "small soft" }, "Zaplanowane, jeszcze niewpisane: " + zl(wait) + ". Budżet już je liczy."),
     box,
-    fMonth && !inPlan(fMonth) && h("p", { className: "small soft" }, "Budżet obejmuje styczeń 2027 – grudzień 2028. Wpisy z innych miesięcy są tylko na tej liście i w podpowiedziach.")
+    oneMonth && !inPlan(fMonth) && h("p", { className: "small soft" }, "Budżet obejmuje styczeń 2027 – grudzień 2028. Wpisy z innych miesięcy są tylko na tej liście i w podpowiedziach.")
   ];
 }
-function showEntries(m, id, inc) { fMonth = m; fCat = id; fText = ""; fIn = !!inc; view = "wydatki"; render(); }
+let fBack = null; // miejsce w Podsumowaniu, z którego otwarto listę
+function showEntries(m, id, inc, back) { fMonth = m; fCat = id; fText = ""; fIn = !!inc; fBack = back === undefined ? null : back; view = "wydatki"; render(); }
 
 /* ---------- Zmiana nazwy i usuwanie pozycji ---------- */
 const moreBtn = (c, m) => h("button", { className: "more-b", type: "button", title: "Zmień nazwę lub usuń", "aria-label": "Zmień nazwę lub usuń: " + c.name, "data-key": "m" + c.id, onclick: () => itemForm(c, m) }, "⋯");
@@ -954,7 +958,7 @@ const ico = (key, cls) => h("span", { className: "ico" + (cls ? " " + cls : ""),
 const iconOf = c => c.group === "raty" ? "card" : (ICONS.find(x => x[0].test(c.name)) || [0, GROUP_ICON[c.group]])[1];
 const round0 = n => zl(Math.round(n));
 const daysText = n => n === 1 ? "1 dzień" : n + " dni";
-const go = v => { view = v; render(); };
+const go = v => { view = v; fBack = null; render(); };
 const forecast = () => Doradca.forecast(S, R, today());
 const section = (title, label, act) => h("div", { className: "sec" }, h("h2", null, title), label && h("button", { className: "link", type: "button", onclick: act }, label + " ›"));
 
@@ -1304,77 +1308,100 @@ function drawTable() {
   ];
 }
 
-/* ---------- Wykresy ---------- */
-function niceTicks(lo, hi) {
-  const span = hi - lo || 1000, p = 10 ** Math.floor(Math.log10(span / 4));
-  const step = [1, 2, 5, 10].map(x => x * p).find(x => span / x <= 5);
-  const t = [];
-  for (let v = Math.floor(lo / step); v <= Math.ceil(hi / step); v++) t.push(v * step);
-  return t.length > 1 ? t : [0, step];
-}
-function chart(kind, field, title, rows) {
-  const W = Math.min(760, document.getElementById("main").clientWidth) - (innerWidth < 900 ? 62 : 82), H = 230, L = 58, T = 10, B = 24;
-  const vals = rows.map(r => r[field]), low = Math.min(...vals), nowI = MONTHS.indexOf(today().slice(0, 7));
-  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
-  const lo = ticks[0], hi = ticks[ticks.length - 1], step = (W - L) / 24;
-  const y = v => T + (hi - v) / (hi - lo) * (H - T - B), x = i => L + step * (i + .5);
-  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title + ". Dokładne liczby są w Tabeli rocznej." });
-  for (const t of ticks) {
-    s.append(svg("line", { x1: L, x2: W, y1: y(t), y2: y(t), class: t === 0 ? "zero" : "grid" }),
-      svg("text", { x: L - 6, y: y(t) + 4, "text-anchor": "end" }, plain(t)));
-  }
-  MONTHS.forEach((m, i) => { if (i % 6 === 0) s.append(svg("text", { x: x(i), y: H - 6, "text-anchor": i ? "middle" : "start" }, short(m))); });
-  if (kind === "bar") {
-    const w = Math.min(20, step - 3);
-    vals.forEach((v, i) => {
-      if (!v) return;
-      const len = Math.abs(y(v) - y(0)), q = Math.min(4, len, w / 2), d = v > 0 ? -1 : 1, a = x(i) - w / 2, e = y(v);
-      s.append(svg("path", { class: "b" + (v === low && v < 0 ? " low" : i === nowI ? " now" : ""),
-        d: `M${a} ${y(0)}V${e - d * q}Q${a} ${e} ${a + q} ${e}H${a + w - q}Q${a + w} ${e} ${a + w} ${e - d * q}V${y(0)}Z` }));
-    });
-  } else {
-    s.append(svg("polyline", { points: vals.map((v, i) => x(i) + "," + y(v)).join(" "), class: "ln" }));
-  }
-  const guide = svg("line", { y1: T, y2: H - B, class: "gd", visibility: "hidden" });
-  const dot = svg("circle", { r: 5, class: "dt", visibility: "hidden" });
-  s.append(guide, dot);
-  const read = h("div", { className: "read soft" }, "Dotknij wykresu, żeby zobaczyć kwotę.");
-  const show = i => {
-    read.className = "read";
-    read.replaceChildren(full(MONTHS[i]) + ": ", h("span", { className: sign(vals[i]) }, zl(vals[i])), rows[i].closed ? " ✓ zamknięty" : " (plan)");
-    for (const [k, v] of [["x1", x(i)], ["x2", x(i)], ["visibility", "visible"]]) guide.setAttribute(k, v);
-    if (kind === "line") for (const [k, v] of [["cx", x(i)], ["cy", y(vals[i])], ["visibility", "visible"]]) dot.setAttribute(k, v);
-  };
-  const at = e => {
-    const b = s.getBoundingClientRect();
-    show(Math.max(0, Math.min(23, Math.floor(((e.clientX - b.left) * W / b.width - L) / step))));
-  };
-  s.addEventListener("pointermove", at);
-  s.addEventListener("pointerdown", at);
-  return h("section", { className: "card" }, h("h2", null, title), read, h("div", { className: "chart" }, s));
-}
-
 /* ---------- Widok: Podsumowanie ---------- */
+let sumP = "", sumG = "";      // okres ("" = wszystkie wpisane, rok albo miesiąc) i grupa wydatków
+const sumMore = new Set();     // rozwinięte pełne listy
+function rankList(key, list, all, o) {
+  const top = list.length ? list[0].v : 0, few = list.length > 7 && !sumMore.has(key) ? list.slice(0, 6) : list;
+  return [...few.map(x => {
+    const fill = h("i"), per = all > 0 ? x.v / all * 100 : 0;
+    fill.style.width = Math.max(1, x.v / top * 100) + "%";
+    const sub = [(per < 1 ? "mniej niż 1" : Math.round(per)) + "% " + o.of, o.avg && o.avg.get(x.c) ? "średnio " + round0(o.avg.get(x.c)) + " / mies." : "", o.was ? changeText(x.v, o.was, x.c) : ""].filter(Boolean).join(" · ");
+    const body = [ico(iconOf(x.c)), h("span", { className: "rk" },
+      h("span", { className: "top" }, h("span", null, x.c.name), h("b", null, zl(x.v))), h("span", { className: "bar", "aria-hidden": "true" }, fill), h("span", { className: "sub" }, sub))];
+    return x.n ? h("button", { className: "rank", type: "button", "data-key": "s" + x.c.id, onclick: () => showEntries(o.month, x.c.id, key === "in", scrollY) }, body, h("span", { className: "soft", "aria-hidden": "true" }, "›"))
+      : h("div", { className: "rank" }, body, h("span", { className: "gap" }));
+  }), list.length > 7 && h("button", { className: "link", type: "button", "data-key": "more" + key, "aria-expanded": String(sumMore.has(key)), onclick: () => { sumMore.has(key) ? sumMore.delete(key) : sumMore.add(key); render(true); } },
+    sumMore.has(key) ? "Pokaż tylko największe" : "Pokaż wszystkie (" + list.length + ")")];
+}
+const IN = ["styczniu", "lutym", "marcu", "kwietniu", "maju", "czerwcu", "lipcu", "sierpniu", "wrześniu", "październiku", "listopadzie", "grudniu"];
+const inMonthText = m => (mi(m) === 8 ? "we " : "w ") + IN[mi(m)];
+function changeText(v, was, c) {
+  const x = was.list.find(y => y.c === c), d = Math.round((v - (x ? x.v : 0)) * 100) / 100;
+  return !x ? "0 zł " + inMonthText(was.m) : Math.abs(d) < 1 ? "" : round0(Math.abs(d)) + (d > 0 ? " więcej" : " mniej") + " niż " + inMonthText(was.m);
+}
 function drawSummary() {
-  const tile = (label, val, cls, sub, hero) => h("div", { className: "card" + (hero ? " top1" : "") },
-    h("div", null, label), h("b", { className: cls }, val), h("div", { className: "small soft" }, sub));
-  const F = forecast(), closed = 24 - R.open, put = Math.round(R.rows.reduce((a, r) => a + r.saved, 0) * 100) / 100;
-  const ahead = Math.round((R.total - F.total) * 100) / 100;
-  // Po wpisaniu stanu w późniejszym miesiącu liczą się tylko miesiące od niego
-  const since = Object.keys(S.openings).sort().pop() || "", left = R.rows.filter(r => !r.closed && r.m >= since).length;
-  const needSub = F.total >= 0 ? "Plan wychodzi na zero lub na plus"
-    : !R.open ? "Wszystkie miesiące są już zamknięte"
-    : "żeby wyjść na zero" + (left < 24 ? " (liczba miesięcy: " + left + ")" : " po 24 miesiącach");
+  const day = today(), now = day.slice(0, 7), done = Doradca.entered(S, day), isPlan = !done.length;
+  // Miesiąc, który dopiero będzie, ma w budżecie cały plan. Można go wybrać osobno, ale nie wchodzi do sum.
+  const past = done.filter(m => m <= now || isClosed(m)), years = [...new Set(past.map(m => m.slice(0, 4)))];
+  if (sumP && !done.includes(sumP) && !(years.length > 1 && years.includes(sumP))) sumP = "";
+  if (!sumP && !isPlan && !past.length) sumP = done[0];
+  const months = isPlan ? [startMonth()] : done.includes(sumP) ? [sumP] : past.filter(m => m.startsWith(sumP));
+  const one = months.length === 1 ? months[0] : "", r = Doradca.report(S, R, months);
+  const whole = m => Doradca.complete(S, m, day), ready = months.filter(whole);
+  // Średnia tylko z zakończonych miesięcy, bo trwający by ją zaniżał
+  const base = ready.length > 1 && Doradca.report(S, R, ready);
+  const avg = list => base && new Map(list.map(x => [x.c, x.v / ready.length]));
+  const before = one && whole(one) && MONTHS[MONTHS.indexOf(one) - 1], prev = before && done.includes(before) && whole(before) && Doradca.report(S, R, [before]);
+
+  // Najlepszy i najgorszy miesiąc z ostatniego roku. Dopóki nie ma dwóch zakończonych, pokazuję plan.
+  const ago = Number(now.slice(0, 4)) - 1 + now.slice(4), year = done.filter(m => m >= ago && m <= now);
+  const real = year.filter(whole), gaps = year.filter(m => m < now && !whole(m)), fromPlan = real.length < 2;
+  const rows = fromPlan ? MONTHS.slice(MONTHS.indexOf(startMonth())).slice(0, 12).map(m => forecast().rows[MONTHS.indexOf(m)]) : real.map(row);
+  const best = rows.reduce((a, x) => x.left > a.left ? x : a), worst = rows.reduce((a, x) => x.left < a.left ? x : a);
+  const tile = (title, x) => h("button", { className: "card", type: "button", "data-key": "t" + title, onclick: () => { cur = x.m; go("miesiac"); } },
+    h("span", null, title), h("b", { className: sign(x.left) }, signed(x.left)), h("span", { className: "small soft" }, full(x.m) + " ›"));
+
+  const groups = GROUPS.filter(g => r.out.some(x => x.c.group === g.id));
+  if (!groups.some(g => g.id === sumG)) sumG = "";
+  const out = r.out.filter(x => !sumG || x.c.group === sumG), outSum = Math.round(out.reduce((a, x) => a + x.v, 0) * 100) / 100;
+  const allIn = r.inc.reduce((a, x) => a + x.v, 0), allOut = r.out.reduce((a, x) => a + x.v, 0);
+  const noSpend = isPlan ? [] : months.filter(m => !isClosed(m) && !Budzet.started(S, m));
+  // Wynik jest pewny, gdy wszystkie miesiące są zakończone. W pozostałych pokazuję też prognozę z resztą planu.
+  const guess = m => Doradca.state(S, R, day, m).expected, hope = Math.round(months.reduce((a, m) => a + guess(m), 0) * 100) / 100;
+  const sure = months.every(whole), lack = isPlan ? [] : months.filter(m => Doradca.incomplete(S, m, day));
+  const opt = { month: one || sumP || (years.length === 1 ? years[0] : "") }, open = isPlan ? [] : months.filter(m => m >= now && !isClosed(m));
   return [
     h("h1", null, "Podsumowanie"),
+    isPlan ? h("div", { className: "note" }, now < MONTHS[0] ? "Podsumowanie zacznie liczyć Twoje wpisy od stycznia 2027. Na razie pokazuję plan na ten miesiąc."
+      : "Nie ma jeszcze miesiąca z Twoimi wpisami, więc na razie pokazuję plan na " + full(months[0]) + ". Gdy dodasz wydatek lub przychód, policzę to z wpisanych kwot.")
+      : h("div", { className: "filters" }, h("label", null, "Za jaki okres", h("select", { "data-key": "okres", onchange: e => { sumP = e.target.value; render(true); } },
+        past.length > 0 && h("option", { value: "", selected: !sumP }, "wszystkie wpisane miesiące (" + past.length + ")"),
+        years.length > 1 && years.map(y => h("option", { value: y, selected: y === sumP }, "rok " + y)),
+        [...done].reverse().map(m => h("option", { value: m, selected: m === sumP }, full(m)))))),
 
-    h("div", { className: "tiles" },
-      tile("Wynik po 24 miesiącach" + (ahead ? " (prognoza)" : ""), zl(F.total), sign(F.total), "Zamknięte miesiące: " + closed + " z 24, reszta to plan" + (put > 0 ? ". Po odjęciu " + zl(put) + " odłożonych na cele" : put < 0 ? ". Po dodaniu " + zl(-put) + " wypłaconych z celów" : "") + (Budzet.hasOpening(S) ? ". Razem ze stanem początkowym" : "") + (ahead ? ". Zakładam, że wydasz też resztę planu (" + zl(ahead) + "). Tabela liczy tylko to, co już wpisane: " + zl(R.total) : "") + ".", true),
-      tile("Najgorszy miesiąc", zl(F.worst), sign(F.worst), F.worstMonths.length > 3 ? "Miesiące z takim wynikiem: " + F.worstMonths.length : F.worstMonths.map(full).join(", ")),
-      tile("Miesiące na minusie", String(F.negative), "", "z 24 miesięcy"),
-      tile("Dorobić lub zaoszczędzić miesięcznie", F.total < 0 && !R.open ? "—" : zl(F.need), "", needSub)),
-    chart("bar", "left", "Zostaje w miesiącu", F.rows),
-    chart("line", "cum", Budzet.hasOpening(S) ? "Stan na koniec miesiąca" : "Narastająco od stycznia 2027", F.rows)
+    h("section", { className: "card" }, h("div", { className: "ghead plain" }, h("h2", null, isPlan ? "Plan: " + full(months[0]) : one ? full(one) : "Razem, miesiące: " + months.length), one && !isPlan && h("span", { className: "badge" + monthState(one)[1] }, monthState(one)[0])),
+      h("div", { className: "sums" },
+        h("div", null, h("span", null, "Przychody"), h("b", null, zl(r.income))),
+        h("div", null, h("span", null, "Wydatki"), h("b", null, zl(r.spend))),
+        r.saved !== 0 && h("div", null, h("span", null, r.saved > 0 ? "Odłożone na cele" : "Wypłacone z celów"), h("b", null, zl(Math.abs(r.saved)))),
+        h("div", { className: "big" }, h("span", null, isPlan ? (r.left < 0 ? "Zabraknie" : "Zostanie") : sure ? (r.left < 0 ? "Zabrakło" : "Zostało") : "Zostaje według wpisów"),
+          h("b", { className: isPlan || sure ? sign(r.left) : "" }, isPlan || sure ? zl(Math.abs(r.left)) : zl(r.left))),
+        !sure && !isPlan && h("div", null, h("span", null, one && one >= now ? "Prognoza na koniec miesiąca" : "Z prognozą reszty wydatków"), h("b", { className: sign(hope) }, zl(hope)))),
+      lack.length > 0 && h("div", { className: "warn" }, "Wygląda na to, że brakuje wydatków: " + lack.map(full).join(", ") + ". Wynik z wpisów może być za wysoki."),
+      !isPlan && h("p", { className: "small soft" }, "Rachunki, raty i stałe przychody liczę z kwot w budżecie, a codzienne życie z wpisanych wydatków." + (noSpend.length ? " Bez wydatków, więc według planu: " + noSpend.map(full).join(", ") + "." : "") + (open.length ? " Jeszcze niezakończone, więc kwoty się zmienią: " + open.map(full).join(", ") + "." : ""))),
+
+    h("section", { className: "card" }, h("h2", null, "Co przynosi najwięcej"),
+      r.inc.length ? rankList("in", r.inc, allIn, { ...opt, of: "przychodów", avg: base && avg(base.inc), was: prev && { m: before, list: prev.inc } }) : h("p", { className: "soft" }, "Nie ma tu przychodów.")),
+
+    h("section", { className: "card" }, h("h2", null, "Na co wydajesz najwięcej"),
+      groups.length > 1 && h("div", { className: "chips pick", role: "group", "aria-label": "Które wydatki" },
+        [{ id: "", name: "Wszystkie" }, ...groups].map(g => h("button", { type: "button", "aria-pressed": String(sumG === g.id), "data-key": "g" + g.id, onclick: () => { sumG = g.id; render(true); } }, g.id === "mieszkanie" ? "Rachunki" : g.name))),
+      sumG && h("p", { className: "small soft" }, "Razem: " + zl(outSum) + ", czyli " + Math.round(allOut ? outSum / allOut * 100 : 0) + "% wszystkich wydatków."),
+      out.length ? rankList("out", out, allOut, { ...opt, of: "wydatków", avg: base && avg(base.out), was: prev && { m: before, list: prev.out } }) : h("p", { className: "soft" }, "Nie ma tu wydatków."),
+      r.minus.length > 0 && h("p", { className: "small soft" }, "Od sumy odejmuję: " + r.minus.map(x => x.c.name + " " + zl(x.v)).join(", ") + ".")),
+
+    h("div", { className: "sec" }, h("h2", null, fromPlan ? "Najlepszy i najgorszy miesiąc w planie" : "Najlepszy i najgorszy miesiąc")),
+    best.left === worst.left ? h("section", { className: "card" }, "Wszystkie miesiące wychodzą tak samo: ", h("b", { className: sign(best.left) }, signed(best.left)), ".")
+      : h("div", { className: "mini" }, tile("Najlepszy", best), tile("Najgorszy", worst)),
+    h("p", { className: "small soft" }, fromPlan ? "Według planu na 12 miesięcy. Gdy zakończą się dwa miesiące z wpisami, porównam prawdziwe wyniki."
+      : "Z ostatniego roku, tylko zakończone miesiące." + (gaps.length ? " Pominięte, bo brakuje w nich wydatków: " + gaps.map(full).join(", ") + "." : "")),
+
+    done.length > 1 && h("section", { className: "card" }, h("h2", null, "Miesiąc po miesiącu"), [...done].reverse().map(m => {
+      const x = Doradca.report(S, R, [m]);
+      return h("button", { className: "item", type: "button", "data-key": "m" + m, "aria-pressed": String(sumP === m), onclick: () => { sumP = m; render(); const p = document.querySelector('[data-key="okres"]'); if (p) p.focus({ preventScroll: true }); } },
+        h("span", { className: "nm" }, full(m) + (isClosed(m) ? "" : m === now ? " (trwa)" : m > now ? " (przed Tobą)" : Doradca.incomplete(S, m, day) ? " (brakuje wpisów)" : ""), h("span", { className: "sub" }, "przychody " + zl(x.income) + " · wydatki " + zl(x.spend) + (whole(m) ? "" : " · prognoza " + signed(guess(m))))), h("b", { className: whole(m) ? sign(x.left) : "" }, signed(x.left)));
+    }))
   ];
 }
 
@@ -1643,7 +1670,7 @@ const VIEWS = {
   wydatki: { name: "Wydatki i przychody", about: "Lista, szukanie i poprawianie", icon: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6", draw: drawEntries },
   oszczedzanie: { name: "Oszczędzanie", about: "Cele, pomysły i plan a wydatki", icon: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8M12 12h.01", draw: drawSavings },
   dlugi: { name: "Długi", about: "Ile zostało do spłaty i raty", icon: DRAW.card, draw: drawDebts },
-  podsumowanie: { name: "Podsumowanie", about: "Wynik 24 miesięcy i wykresy", icon: "M5 20V10M11 20V4M17 20v-8M21 20H2", draw: drawSummary },
+  podsumowanie: { name: "Podsumowanie", about: "Co przynosi i co pochłania najwięcej", icon: "M5 20V10M11 20V4M17 20v-8M21 20H2", draw: drawSummary },
   tabela: { name: "Tabela roczna", about: "Wszystkie kwoty i miesiące naraz", icon: "M3 5h18v14H3zM3 10h18M9 5v14M15 5v14", draw: drawTable },
   domyslne: { name: "Kwoty domyślne", about: "Plan: stałe kwoty, kategorie i zasady", icon: "M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6", draw: drawDefaults },
   kopia: { name: "Kopia zapasowa", about: "Zapis do pliku i przywracanie", icon: "M12 4v11M8 11l4 4 4-4M4 20h16", draw: drawBackup },
@@ -1741,8 +1768,8 @@ addEventListener("storage", e => {
   try { S = Budzet.normalize(JSON.parse(e.newValue)); } catch (x) { return; }
   document.querySelector("#nav button") ? render(true) : start();
 });
-let lastW = innerWidth;
-addEventListener("resize", () => { if (S && view === "podsumowanie" && innerWidth !== lastW) render(true); lastW = innerWidth; });
+
+
 if (location.protocol !== "file:" && "serviceWorker" in navigator) {
   if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener("controllerchange", () =>
     toast("Jest nowa wersja aplikacji.", "Odśwież", () => { flush(); location.reload(); }));

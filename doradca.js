@@ -56,6 +56,19 @@ const Doradca = (() => {
 
   // Zakończone miesiące z kompletem wydatków, od najnowszego
   const ended = (s, day) => MONTHS.filter(m => m < day.slice(0, 7) && Budzet.started(s, m) && !incomplete(s, m, day)).reverse();
+  // Miesiące z własnymi wpisami: zamknięte albo z wydatkiem lub wpłatą (bez wpłat przeniesionych z dawnego planu na przyszłość)
+  const entered = (s, day) => MONTHS.filter(m => isClosed(s, m) || s.expenses.some(e => e.date.startsWith(m)) ||
+    s.incomes.some(e => e.date.startsWith(m) && (m <= day.slice(0, 7) || e.id !== "p-" + e.cat)));
+  // Miesiąc, którego wynik już się nie zmieni przez brak wpisów
+  const complete = (s, m, day) => isClosed(s, m) || (m < day.slice(0, 7) && Budzet.started(s, m) && !incomplete(s, m, day));
+  // Sumy z wybranych miesięcy i kategorie od największej kwoty. Te same kwoty co w Tabeli.
+  function report(s, R, months) {
+    const rows = months.map(m => R.rows[MONTHS.indexOf(m)]);
+    const list = s.categories.map(c => ({ c, v: sum(months, m => Budzet.value(s, c, m)),
+      n: (c.group === "przychody" ? s.incomes : s.expenses).filter(e => e.cat === c.id && months.includes(e.date.slice(0, 7))).length })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+    return { income: sum(rows, r => r.sum.przychody), spend: sum(rows, r => r.life + r.sum.raty), saved: sum(rows, r => r.saved), left: sum(rows, r => r.left),
+      inc: list.filter(x => x.c.group === "przychody" && !x.c.minus), out: list.filter(x => x.c.group !== "przychody" && !x.c.minus), minus: list.filter(x => x.c.minus) };
+  }
   const average = (s, c, months) => {
     const l = months.slice(0, 3).filter(m => Budzet.tracked(s, c, m));
     return l.length ? sum(l, m => Budzet.spent(s, c, m)) / l.length : null;
@@ -165,7 +178,7 @@ const Doradca = (() => {
     if (!st.closed && !st.after && st.expected < 0) {
       const all = sum(ways(s, R, day), w => w.eff), end = forecast(s, R, day).rows[MONTHS.indexOf(m)].cum;
       // Minus miesiąca pokryty pieniędzmi, które już są: spokojniejszy tekst
-      if (Budzet.hasOpening(s) && end >= 0) add("minus-" + m, "info", f.full(m) + ": wydasz o " + zl0(-st.expected) + " więcej, niż wpłynie", "Pokryją to pieniądze, które masz na początku miesiąca. Na koniec zostanie ok. " + zl0(end) + ".", { go: "podsumowanie", label: "Zobacz kolejne miesiące" });
+      if (Budzet.hasOpening(s) && end >= 0) add("minus-" + m, "info", f.full(m) + ": wydasz o " + zl0(-st.expected) + " więcej, niż wpłynie", "Pokryją to pieniądze, które masz na początku miesiąca. Na koniec zostanie ok. " + zl0(end) + ".", { go: "tabela", label: "Zobacz kolejne miesiące" });
       else
       add("minus-" + m, "info", f.full(m) + (st.expected < st.planned - 1 ? ": prognoza to minus " + zl0(-st.expected) : ": plan zakłada minus " + zl0(-st.planned)), (all >= -st.expected ? "Da się go pokryć oszczędnościami z listy „Gdzie przyoszczędzić”." : all ? "Drobne oszczędności dałyby ok. " + zl(all) + ", więc same nie wystarczą. Więcej zmienią rachunki, raty albo dodatkowy przychód." : "Sprawdź rachunki, raty i możliwy dodatkowy przychód.") +
         (st.expected < st.planned - 1 ? " Przez wydatki ponad plan minus wzrósł o " + zl0(st.planned - st.expected) + "." : "") + " Jeśli może zabraknąć na ratę, zapytaj wierzyciela o przesunięcie jeszcze przed terminem.", { go: "doradca", label: "Gdzie oszczędzić" },
@@ -255,5 +268,5 @@ const Doradca = (() => {
     const big = s.categories.filter(c => c.group !== "przychody" && !c.minus && !KEEP.test(c.name)).map(c => ({ name: c.name, v: Budzet.plan(s, c, st.m) })).sort((a, b) => b.v - a.v).slice(0, 3).filter(x => five(x.v) >= 10);
     return [...big.map(x => ({ name: x.name, text: "5% mniej", v: five(x.v) })), ...(st.row.sum.przychody ? [{ name: "Przychody", text: "5% więcej", v: five(st.row.sum.przychody) }] : [])];
   }
-  return { state, incomplete, forecast, tips, ways, hundred, scale, canBuy };
+  return { state, incomplete, entered, complete, report, forecast, tips, ways, hundred, scale, canBuy };
 })();

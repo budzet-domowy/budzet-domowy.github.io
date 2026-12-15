@@ -164,13 +164,6 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 @media(max-width:899px){tbody th{width:132px;min-width:132px;max-width:132px;font-size:.82rem}td.cell input,.fromexp{min-height:44px}td.cell .undo{width:34px}td.cell.over input{padding-left:34px;width:104px}}
 
 /* ---------- Podsumowanie, długi, cele ---------- */
-.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
-.tiles .card{margin:0}.tiles b{display:block;font-size:1.6rem;line-height:1.2;margin:4px 0}
-.tiles .top1,.tiles .card:last-child{grid-column:1/-1}.tiles .top1 b{font-size:2.5rem;letter-spacing:-.03em}
-.chart{margin-top:8px}.chart svg{display:block;width:100%;touch-action:pan-y}.chart text{font-size:11px;fill:var(--soft)}
-.chart .grid{stroke:var(--line)}.chart .zero{stroke:var(--soft)}.chart .up{fill:var(--ok-bar)}.chart .down{fill:var(--bad)}
-.chart .ln{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:round}.chart .gd{stroke:var(--ink);stroke-dasharray:3 3}.chart .dt{fill:var(--accent);stroke:var(--card);stroke-width:2}
-.read{min-height:1.5rem;margin-top:6px}.read span{font-weight:700}
 .debt .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}.debt b.num{font-size:1.65rem;white-space:nowrap}
 .savem{border-bottom:1px solid var(--line)}.savem summary{display:flex;justify-content:space-between;gap:10px;align-items:center;min-height:44px;cursor:pointer}
 .savem summary::before{content:"▸";color:var(--soft)}.savem[open] summary::before{content:"▾"}.savem summary span{flex:1}
@@ -227,7 +220,6 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .grp[open]>summary::after,.empty[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 .empty>summary{display:flex;justify-content:space-between;align-items:center;min-height:44px;color:var(--soft);font-size:.92rem}
 .badge.now{background:var(--accent-bg);color:var(--accent-ink);font-weight:600}
-.chart .b{fill:var(--accent);opacity:.55}.chart .now{opacity:1}.chart .low{fill:var(--bad);opacity:1}
 .chips.slide{flex-wrap:nowrap;overflow-x:auto;margin:12px -14px 0;padding:3px 14px;scrollbar-width:none}.chips.slide::-webkit-scrollbar{display:none}.chips.slide button{flex:none;white-space:nowrap}
 @media(min-width:900px){.chips.slide{flex-wrap:wrap;margin:12px 0 0;padding:0}}
 .dlg .two input[type=date]{min-height:56px}
@@ -245,3 +237,10 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .openc{display:flex;align-items:center;justify-content:space-between;gap:12px}.openc .spent{flex:none}
 .grp>.btn.main{margin-top:12px}
 .dlg .rules>label>.money,.dlg .rules>label>.money input{width:100%}
+.rank{display:flex;align-items:flex-start;gap:10px;width:100%;padding:11px 0;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;color:inherit}.card>.rank:last-child{border-bottom:0}
+.rk{flex:1;min-width:0;display:block}.rk .top{display:flex;justify-content:space-between;gap:10px}.rk .top span{min-width:0;overflow-wrap:anywhere}.rk b{white-space:nowrap}.rk .bar{display:block;margin:5px 0 4px}.rk .sub{display:block}
+.mini button.card{text-align:left;color:inherit}.mini button.card>span{display:block}
+.rank .gap{width:.4em;flex:none}
+.mini{grid-template-columns:repeat(2,minmax(0,1fr))}.mini b{overflow-wrap:anywhere}.sums .big{flex-wrap:wrap}.sums .big b{margin-left:auto}
+.item[aria-pressed=true]{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r2);padding-left:10px;padding-right:10px;margin:0 -10px;width:calc(100% + 20px)}
+@media(max-width:350px){.mini b{font-size:1.15rem}.mini .card{padding:12px}}
