@@ -45,12 +45,13 @@ const Doradca = (() => {
     let cum = 0;
     const rows = R.rows.map(r => {
       const left = r.closed || !Budzet.started(s, r.m) ? r.left : state(s, R, day, r.m).expected;
-      cum = cents(cum + left);
-      return { ...r, left, cum };
+      const start = Budzet.openAt(s, r.m, cum);
+      cum = cents(start + left);
+      return { ...r, left, start, cum };
     });
     const worst = Math.min(...rows.map(r => r.left));
     return { rows, total: cum, worst, worstMonths: rows.filter(r => r.left === worst).map(r => r.m),
-      negative: rows.filter(r => r.left < 0).length, need: cum < 0 && R.open ? Math.ceil(-cum / R.open) : 0 };
+      negative: rows.filter(r => r.left < 0).length, need: Budzet.needOf(s, rows, cum) };
   }
 
   // Zakończone miesiące z kompletem wydatków, od najnowszego
@@ -114,13 +115,24 @@ const Doradca = (() => {
       after = state(s2, Budzet.calc(s2), day, m).expected;
     }
     const over = cents(Math.max(0, st.expected - after));          // o tyle pogorszy się koniec miesiąca
+    // Ze stanem początkowym liczy się to, czy na koniec miesiąca zostaną pieniądze. dry: pierwszy miesiąc, w którym ich zabraknie.
+    let end = null, dry = null, dryNow = null;
+    if (Budzet.hasOpening(s)) {
+      const i = MONTHS.indexOf(m), rows = forecast(s, R, day).rows;
+      end = cents(rows[i].cum - over);
+      for (let j = i; j < rows.length && !(j > i && rows[j].m in s.openings); j++) {
+        if (!dry && cents(rows[j].cum - over) < 0) dry = rows[j].m;
+        if (!dryNow && rows[j].cum < 0) dryNow = rows[j].m;
+      }
+    }
+    const short = end === null ? after < 0 : end < 0;
     const later = R.rows.find(r => r.m > m && !r.closed && state(s, R, day, r.m).expected >= price);
     // Skąd można przesunąć brakującą kwotę
     const need = x ? (over ? 0 : catOver) : price;
     const from = need ? st.cats.filter(y => y !== x && y.left >= need && !KEEP.test(y.c.name)).sort((a, b) => b.left - a.left)[0] : null;
-    return { room: x ? x.left : null, over, catOver, before: st.expected, after, from, later: later && later.m,
+    return { end, dry, dryNow, room: x ? x.left : null, over, catOver, before: st.expected, after, from, later: later && later.m,
       dailyNow: st.perDay, daily: x ? Math.max(0, Math.min(2 * st.plan / st.dim, (st.left - price + st.todaySpent) / st.daysLeft)) : null,
-      verdict: over ? (after < 0 ? "nie" : "uwaga") : catOver ? "przesun" : after < 0 ? "plan" : "tak" };
+      verdict: over ? (short ? "nie" : "uwaga") : catOver ? "przesun" : short ? "plan" : "tak" };
   }
 
   /* Lista podpowiedzi od najważniejszej. level: zle, uwaga, dobrze, info. f: { zl, full, name }. */
@@ -151,7 +163,10 @@ const Doradca = (() => {
     }
     // Stały minus w planie to nie alarm: raz w miesiącu, spokojnie i z uczciwą skalą
     if (!st.closed && !st.after && st.expected < 0) {
-      const all = sum(ways(s, R, day), w => w.eff);
+      const all = sum(ways(s, R, day), w => w.eff), end = forecast(s, R, day).rows[MONTHS.indexOf(m)].cum;
+      // Minus miesiąca pokryty pieniędzmi, które już są: spokojniejszy tekst
+      if (Budzet.hasOpening(s) && end >= 0) add("minus-" + m, "info", f.full(m) + ": wydasz o " + zl0(-st.expected) + " więcej, niż wpłynie", "Pokryją to pieniądze, które masz na początku miesiąca. Na koniec zostanie ok. " + zl0(end) + ".", { go: "podsumowanie", label: "Zobacz kolejne miesiące" });
+      else
       add("minus-" + m, "info", f.full(m) + (st.expected < st.planned - 1 ? ": prognoza to minus " + zl0(-st.expected) : ": plan zakłada minus " + zl0(-st.planned)), (all >= -st.expected ? "Da się go pokryć oszczędnościami z listy „Gdzie przyoszczędzić”." : all ? "Drobne oszczędności dałyby ok. " + zl(all) + ", więc same nie wystarczą. Więcej zmienią rachunki, raty albo dodatkowy przychód." : "Sprawdź rachunki, raty i możliwy dodatkowy przychód.") +
         (st.expected < st.planned - 1 ? " Przez wydatki ponad plan minus wzrósł o " + zl0(st.planned - st.expected) + "." : "") + " Jeśli może zabraknąć na ratę, zapytaj wierzyciela o przesunięcie jeszcze przed terminem.", { go: "doradca", label: "Gdzie oszczędzić" },
         "Przychody minus rachunki, raty, wpłaty na cele i codzienne życie: cały plan, a jeśli jest przekroczony, to wydana kwota.");
@@ -193,7 +208,7 @@ const Doradca = (() => {
 
     // Najbliższe trzy miesiące: uprzedź o droższym
     const i = MONTHS.indexOf(m), F = forecast(s, R, day).rows, soon = F.slice(i + 1, i + 4).filter(r => !r.closed).sort((a, b) => a.left - b.left)[0];
-    if (soon && soon.left < 0 && st.expected - soon.left >= 300) {
+    if (soon && soon.left < 0 && !(Budzet.hasOpening(s) && soon.cum >= 0) && st.expected - soon.left >= 300) {
       const up = s.categories.map(c => ({ c, diff: (c.group === "przychody" ? -1 : 1) * (c.minus ? -1 : 1) * (Budzet.plan(s, c, soon.m) - Budzet.plan(s, c, m)) })).sort((a, b) => b.diff - a.diff)[0];
       add("trudny-" + soon.m, "uwaga", f.full(soon.m) + " będzie trudniejszy", "Zabraknie ok. " + zl0(-soon.left) + (up && up.diff > 0 ? ". Główny powód: „" + up.c.name + "” (" + zl0(up.diff) + (up.c.group === "przychody" ? " mniej" : " więcej") + " niż teraz)" : "") + ". " + (st.expected > 0 ? "Jeśli możesz, odłóż coś już dziś." : "Sprawdź już teraz, które płatności da się przesunąć albo zmniejszyć."), { month: soon.m, label: "Zobacz miesiąc" });
     }
@@ -206,6 +221,7 @@ const Doradca = (() => {
     }
     if (!s.goals.some(g => !g.done) && live && st.expected >= 200) add("cel", "info", "Odłóż coś na czarną godzinę", "W tym miesiącu zostanie ok. " + zl0(st.expected) + ". Nawet mała poduszka chroni przed pożyczką, gdy zepsuje się pralka.", { go: "oszczedzanie", label: "Ustaw cel" });
 
+    if (!Budzet.hasOpening(s) && (st.before || MONTHS.indexOf(m) < 2)) add("stan-poczatkowy", "info", "Wpisz stan początkowy", "Podaj, ile pieniędzy masz na start. Wtedy zobaczysz, ile zostanie Ci na koniec każdego miesiąca.", { opening: st.before ? MONTHS[0] : m, label: "Wpisz stan" });
     const est = s.categories.filter(c => c.est && c.amount);
     // Przed startem to najważniejsze przygotowanie, dlatego trafia na początek
     if (est.length && (st.before || d <= 5)) (st.before ? t => out.unshift(t) : t => out.push(t))(((id, level, title, text, action) => ({ id, level, title, text, action }))("szacunki-" + m, st.before ? "uwaga" : "info", "Sprawdź szacunki (" + est.length + ")", "Te kwoty są zgadywane: " + est.slice(0, 4).map(c => c.name).join(", ") + (est.length > 4 ? " i inne" : "") + ". Zajrzyj do ostatnich rachunków i wpisz prawdziwe.", { go: "domyslne", label: "Popraw kwoty" }));

@@ -240,3 +240,8 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 @media(max-width:420px){.row:has(>.gear){flex-wrap:wrap;justify-content:flex-end}.row:has(>.gear) .nm{flex:1 1 100%}}
 @media(min-width:1200px){main.duo{max-width:1080px}.duo .cols{display:grid;grid-template-columns:3fr 2fr;gap:24px;align-items:start}.duo .cols>div:last-child>.sec:first-child{margin-top:14px}
  #nav:not(:empty)~main.duo{margin-left:calc(236px + max(0px,(100vw - 1330px)/2))}}
+.seg{flex-wrap:nowrap}.seg button{flex:1;text-align:center}
+.more-b{border:0;background:none;color:var(--soft);width:34px;min-height:44px;font-size:1.3rem;font-weight:700;border-radius:10px;flex:none;padding:0;margin-right:-8px}
+.openc{display:flex;align-items:center;justify-content:space-between;gap:12px}.openc .spent{flex:none}
+.grp>.btn.main{margin-top:12px}
+.dlg .rules>label>.money,.dlg .rules>label>.money input{width:100%}

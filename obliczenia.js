@@ -1,7 +1,7 @@
 "use strict";
 // Dane i obliczenia (bez wyglądu). Kwoty prywatne NIE są zapisane w tym pliku.
 const Budzet = (() => {
-  const VERSION = 3; // wersja zapisu danych
+  const VERSION = 4; // wersja zapisu danych
   const MONTHS = [];
   for (const y of [2027, 2028]) for (let m = 1; m <= 12; m++) MONTHS.push(y + "-" + String(m).padStart(2, "0"));
   const GROUPS = [
@@ -58,7 +58,49 @@ const Budzet = (() => {
     return !!x && s.categories.some(c => own(x, c.id) && tracked(s, c, m));
   }
   const fromExpenses = (s, c, m) => tracked(s, c, m) && started(s, m);
-  const value = (s, c, m) => fromExpenses(s, c, m) ? spent(s, c, m) : plan(s, c, m);
+
+  /* Przychody wpisywane na bieżąco. Wpłata „z planu” zalicza się do planowanej kwoty (np. pensja w dwóch ratach),
+     a „dodatkowa” zawsze się do niej dolicza. W kategorii bez planu wszystkie wpłaty po prostu się sumują. */
+  const inSums = new WeakMap();
+  const NONE = { part: 0, extra: 0, all: 0, n: 0 };
+  function income(s, c, m) {
+    let t = inSums.get(s);
+    if (!t) {
+      t = {};
+      for (const e of s.incomes) {
+        const k = e.date.slice(0, 7) + " " + e.cat, x = t[k] || (t[k] = { ...NONE });
+        x[e.extra ? "extra" : "part"] = round(x[e.extra ? "extra" : "part"] + e.amount);
+        x.all = round(x.all + e.amount); x.n++;
+      }
+      inSums.set(s, t);
+    }
+    return t[m + " " + c.id] || NONE;
+  }
+  const fromIncomes = (s, c, m) => c.group === "przychody" && income(s, c, m).n > 0;
+  function value(s, c, m) {
+    if (fromExpenses(s, c, m)) return spent(s, c, m);
+    if (!fromIncomes(s, c, m)) return plan(s, c, m);
+    const x = income(s, c, m);
+    return round(Math.max(plan(s, c, m), x.part) + x.extra);
+  }
+  function putIncome(s, e) {
+    const i = s.incomes.findIndex(x => x.id === e.id);
+    if (i < 0) s.incomes.push(e); else s.incomes[i] = e;
+    inSums.delete(s);
+  }
+  function removeIncome(s, id) { s.incomes = s.incomes.filter(x => x.id !== id); inSums.delete(s); }
+  // Po bezpośredniej zmianie list trzeba policzyć sumy od nowa
+  function touch(s) { sums.delete(s); inSums.delete(s); }
+
+  /* Stan początkowy: wpisany dla miesiąca albo przeniesiony z końca poprzedniego */
+  const hasOpening = s => Object.keys(s.openings).length > 0;
+  const openAt = (s, m, before) => own(s.openings, m) ? s.openings[m] : before;
+  // Ile miesięcznie brakuje do zera. Liczą się tylko miesiące po ostatnim wpisanym stanie.
+  function needOf(s, rows, cum) {
+    const last = Object.keys(s.openings).sort().pop() || "";
+    const open = rows.filter(r => !r.closed && r.m >= last).length;
+    return cum < 0 && open ? Math.ceil(-cum / open) : 0;
+  }
   function putExpense(s, e) {
     const i = s.expenses.findIndex(x => x.id === e.id);
     if (i < 0) s.expenses.push(e); else s.expenses[i] = e;
@@ -82,11 +124,10 @@ const Budzet = (() => {
     for (const r of rows) {
       const extra = r.closed ? 0 : s.ideas.reduce((a, x) => x.on && (x.once ? r.m === x.from : r.m >= x.from) ? a + x.amount : a, 0);
       const left = round(r.left + extra);
-      cum = round(cum + left);
+      cum = round(openAt(s, r.m, cum) + left);
       if (left < 0) negative++;
     }
-    const open = rows.filter(r => !r.closed).length;
-    return { total: cum, negative, need: cum < 0 && open ? Math.ceil(-cum / open) : 0 };
+    return { total: cum, negative, need: needOf(s, rows, cum) };
   }
 
   function month(s, m) {
@@ -107,7 +148,7 @@ const Budzet = (() => {
   function reopen(s, m) {
     const was = s.categories.map(c => [c, plan(s, c, m), value(s, c, m)]);
     Object.assign(month(s, m), { closed: false, snap: {}, live: [] });
-    for (const [c, p, v] of was) setValue(s, c, m, fromExpenses(s, c, m) ? p : v);
+    for (const [c, p, v] of was) setValue(s, c, m, fromExpenses(s, c, m) || fromIncomes(s, c, m) ? p : v);
   }
 
   function calc(s) {
@@ -120,23 +161,24 @@ const Budzet = (() => {
       const life = round(sum.mieszkanie + sum.zycie);
       const put = saved(s, m);
       const left = round(sum.przychody - life - sum.raty - put);
-      cum = round(cum + left);
+      const start = openAt(s, m, cum);
+      cum = round(start + left);
       const prev = rows[rows.length - 1];
-      rows.push({ m, sum, life, saved: put, left, cum, diff: prev ? round(left - prev.left) : null, closed: !!(s.months[m] && s.months[m].closed) });
+      rows.push({ m, sum, life, saved: put, left, start, cum, diff: prev ? round(left - prev.left) : null, closed: !!(s.months[m] && s.months[m].closed) });
     }
     const worst = Math.min(...rows.map(r => r.left));
     const open = rows.filter(r => !r.closed).length;
     return {
       rows, total: cum, worst, worstMonths: rows.filter(r => r.left === worst).map(r => r.m),
       negative: rows.filter(r => r.left < 0).length, open,
-      need: cum < 0 && open ? Math.ceil(-cum / open) : 0
+      need: needOf(s, rows, cum)
     };
   }
 
   function debts(s) {
     const list = [];
     for (const c of s.categories) {
-      if (c.group !== "raty" || c.minus) continue;
+      if (c.group !== "raty" || c.minus || (c.gone && c.gone === c.to)) continue; // gone: zdjęta z Długów razem z ratami
       const byPlan = c.debt === null;
       if (byPlan && !c.to) continue;
       let paid = 0, planned = 0;
@@ -152,12 +194,14 @@ const Budzet = (() => {
   }
 
   // Rozkłada resztę długu na raty od pierwszego otwartego miesiąca; ostatnia rata wyrównuje
-  function replan(s, c) {
+  // keep: zmiany wysokości raty zostają, dopasowuje się tylko koniec
+  function replan(s, c, keep) {
     const d = debts(s).find(x => x.c === c);
     const months = MONTHS.filter(m => !(s.months[m] && s.months[m].closed) && m >= c.from);
     if (!d || !months.length || (!c.amount && d.left)) return;
     if (d.byPlan) c.debt = d.start;
-    c.changes = [];
+    if (!keep) c.changes = [];
+    c.was = "";
     let rem = d.left;
     if (!rem) {
       const i = MONTHS.indexOf(months[0]);
@@ -169,7 +213,7 @@ const Budzet = (() => {
       const over = isOver(s, c, m), v = over ? s.months[m].ov[c.id] : defaultValue(c, m);
       if (v >= rem) {
         c.to = m;
-        if (!over && v > rem) c.changes = [{ from: m, amount: rem }];
+        if (!over && v > rem) c.changes = [...c.changes.filter(x => x.from < m), { from: m, amount: rem }];
         return;
       }
       rem = round(rem - v);
@@ -201,7 +245,7 @@ const Budzet = (() => {
       const changes = (Array.isArray(c.changes) ? c.changes : []).filter(x => x && mon(x.from) && num(x.amount))
         .map(x => ({ from: x.from, amount: x.amount })).sort((a, b) => a.from < b.from ? -1 : 1);
       return {
-        id: c.id, group: c.group, name: c.name, amount: c.amount, est: !!c.est, minus: !!c.minus,
+        id: c.id, group: c.group, name: c.name, amount: c.amount, gone: mon(c.gone), was: mon(c.was), est: !!c.est, minus: !!c.minus,
         hint: typeof c.hint === "string" ? c.hint : "", from: mon(c.from), to: mon(c.to),
         off: (Array.isArray(c.off) ? c.off : []).filter(x => Number.isInteger(x) && x >= 1 && x <= 12),
         changes, debt: num(c.debt) ? c.debt : null,
@@ -226,6 +270,21 @@ const Budzet = (() => {
       eids.add(e.id);
       return { id: e.id, date: e.date, amount: round(e.amount), cat: e.cat, note: typeof e.note === "string" ? e.note : "" };
     });
+    const incomes = (Array.isArray(d.incomes) ? d.incomes : []).map(e => {
+      if (!e || typeof e.id !== "string" || eids.has(e.id) || !isDate(e.date) || !num(e.amount) || !categories.some(c => c.id === e.cat && c.group === "przychody"))
+        throw new Error("Plik jest uszkodzony (błędny przychód).");
+      eids.add(e.id);
+      return { id: e.id, date: e.date, amount: round(e.amount), cat: e.cat, note: typeof e.note === "string" ? e.note : "", extra: !!e.extra };
+    });
+    // Przychód dodany wcześniej „tylko w jednym miesiącu” staje się wpłatą w swojej kategorii, żeby kolejne się z nim sumowały
+    if (!(d.v >= 4)) for (const c of categories) {
+      const mo = months[c.from];
+      if (c.group !== "przychody" || c.minus || !c.from || c.from !== c.to || !c.amount || c.changes.length || c.off.length || (mo && (mo.closed || own(mo.ov, c.id)))) continue;
+      incomes.push({ id: "p-" + c.id, date: c.from + "-01", amount: round(c.amount), cat: c.id, note: "", extra: false });
+      Object.assign(c, { amount: 0, from: "", to: "", est: false });
+    }
+    const openings = {};
+    for (const m of MONTHS) if (d.openings && typeof d.openings[m] === "number" && isFinite(d.openings[m])) openings[m] = round(d.openings[m]);
     const list = (x, what, make) => {
       const seen = new Set();
       return (Array.isArray(x) ? x : []).map(e => {
@@ -244,7 +303,7 @@ const Budzet = (() => {
       { name: e.name, amount: e.amount, from: e.from, once: !!e.once, on: !!e.on });
     const hidden = {}; // ukryte podpowiedzi: id i dzień, do którego mają być ukryte
     for (const k in d.hidden || {}) if (isDate(d.hidden[k])) hidden[k] = d.hidden[k];
-    return { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    return { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, incomes, openings, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
   }
 
   // Pusty szablon dla urządzenia bez Twoich danych
@@ -257,5 +316,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
+  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
 })();
