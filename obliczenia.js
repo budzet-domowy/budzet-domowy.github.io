@@ -131,7 +131,7 @@ const Budzet = (() => {
   }
 
   function month(s, m) {
-    return s.months[m] || (s.months[m] = { ov: {}, note: "", closed: false, snap: {}, live: [] });
+    return s.months[m] || (s.months[m] = { ov: {}, note: "", closed: false, snap: {}, live: [], paid: [] });
   }
   function setValue(s, c, m, v) {
     const mo = month(s, m);
@@ -261,7 +261,8 @@ const Budzet = (() => {
     for (const m of MONTHS) {
       const x = d.months && d.months[m];
       if (x) months[m] = { ov: pick(x.ov), note: typeof x.note === "string" ? x.note : "", closed: !!x.closed, snap: pick(x.snap),
-        live: (Array.isArray(x.live) ? x.live : []).filter(id => ids.has(id)) };
+        live: (Array.isArray(x.live) ? x.live : []).filter(id => ids.has(id)),
+        paid: (Array.isArray(x.paid) ? x.paid : []).filter((id, i, a) => ids.has(id) && a.indexOf(id) === i) };
     }
     const eids = new Set();
     const expenses = (Array.isArray(d.expenses) ? d.expenses : []).map(e => {

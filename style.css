@@ -244,3 +244,6 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .mini{grid-template-columns:repeat(2,minmax(0,1fr))}.mini b{overflow-wrap:anywhere}.sums .big{flex-wrap:wrap}.sums .big b{margin-left:auto}
 .item[aria-pressed=true]{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r2);padding-left:10px;padding-right:10px;margin:0 -10px;width:calc(100% + 20px)}
 @media(max-width:350px){.mini b{font-size:1.15rem}.mini .card{padding:12px}}
+.pay h2 .sub{display:block;font-weight:400}.payrow{display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--line);cursor:pointer}.payrow span{flex:1;min-width:0;overflow-wrap:anywhere}.payrow b{white-space:nowrap}
+.payrow:has(:checked) span,.payrow:has(:checked) b{color:var(--soft);text-decoration:line-through;font-weight:400}
+.topay{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;color:inherit}.topay span b,.topay span span{display:block}.topay>b{white-space:nowrap;font-size:1.15rem}

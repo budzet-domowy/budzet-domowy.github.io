@@ -69,7 +69,7 @@ function patch() { if (!S) return; R = Budzet.calc(S); binds.forEach(f => f()); 
 function flush() { const a = document.activeElement; if (a && a.matches("input")) a.blur(); }
 function render(keepScroll) {
   // Po przerysowaniu wraca zaznaczenie na ten sam przycisk (ważne dla klawiatury)
-  const a = document.activeElement, tag = a && a.matches("main button, main select, main summary") && a.tagName;
+  const a = document.activeElement, tag = a && a.matches("main button, main select, main summary, main input[type=checkbox]") && a.tagName;
   const label = e => e.getAttribute("data-key") || e.getAttribute("aria-label") || e.textContent;
   const was = tag && label(a), nth = tag && [...document.querySelectorAll("main " + tag)].filter(e => label(e) === was).indexOf(a);
   flush();
@@ -78,6 +78,12 @@ function render(keepScroll) {
   if (lastDay && was0 !== now0) { if (cur === was0 || was0 < MONTHS[0]) cur = startMonth(); if (fMonth === was0) fMonth = now0; }
   lastDay = today();
   const y = scrollY, main = document.getElementById("main");
+  // Przycisk „Wstecz” w telefonie wraca do poprzedniej zakładki zamiast zamykać aplikację
+  if (shown && shown !== view && !goingBack) {
+    if (history.state && history.state.dlg) history.replaceState({ v: view }, ""); // krok po zamkniętym oknie zajmuje nowa zakładka
+    else { history.replaceState({ v: shown, y }, ""); history.pushState({ v: view }, ""); }
+  }
+  shown = view;
   binds = [];
   R = Budzet.calc(S);
   main.className = view === "tabela" ? "wide" : view === "start" ? "duo" : "";
@@ -92,6 +98,37 @@ function render(keepScroll) {
     if (e) e.focus({ preventScroll: true });
   }
 }
+
+let shown = "", goingBack = false, skipPop = false;
+const topDialog = () => [...document.querySelectorAll("dialog[open]")].pop();
+const dialogStep = () => {
+  if (history.state && history.state.dlg) return;
+  history.replaceState({ v: shown, y: scrollY }, ""); // miejsce na ekranie pod oknem
+  history.pushState({ v: shown, dlg: true }, "");
+};
+// Otwarte okno ma własny krok w historii, żeby „Wstecz” zamknął najpierw okno, także na pierwszym ekranie
+function openDialog(dlg) {
+  dlg.showModal();
+  if (!S || !shown) return;
+  dialogStep();
+  dlg.addEventListener("close", () => { if (!topDialog() && history.state && history.state.dlg) { skipPop = true; history.back(); } });
+}
+history.scrollRestoration = "manual";
+addEventListener("popstate", e => {
+  const v = e.state && e.state.v;
+  if (skipPop) { skipPop = false; return; }
+  if (!S || !shown) return;
+  const dlg = topDialog();
+  if (dlg) {
+    // Tak samo jak „Anuluj”: okno z niezapisanym wpisem najpierw pyta
+    if (dlg.dispatchEvent(new Event("cancel", { cancelable: true }))) dlg.close();
+    if (topDialog()) dialogStep();
+    return;
+  }
+  if (e.state && e.state.dlg) return history.back(); // krok po oknie, którego już nie ma
+  goingBack = true; fBack = null; view = VIEWS[v] ? v : "start"; render(); goingBack = false;
+  scrollTo(0, (e.state && e.state.y) || 0);
+});
 
 let toastTimer;
 function toast(text, action, fn) {
@@ -485,7 +522,7 @@ function entryForm(edit, like, income) {
         h("button", { className: "btn", type: "button", onclick: () => { if (leave()) dlg.close(); } }, "Anuluj"))));
   document.body.append(dlg);
   setKind(inc, from && from.cat);
-  dlg.showModal();
+  openDialog(dlg);
   amount.focus();
 }
 
@@ -651,7 +688,7 @@ function deleteForm(c, month) {
     const dlg = h("dialog", { className: "dlg", "aria-label": c.name, onclose: () => dlg.remove() }, h("div", { className: "rules" }, h("h2", null, c.name), info,
       h("div", { className: "btns" }, h("button", { className: "btn", type: "button", onclick: () => dlg.close() }, "Zamknij"))));
     document.body.append(dlg);
-    return dlg.showModal();
+    return openDialog(dlg);
   }
   smallForm("Usuń: " + c.name, [h("label", null, "Skąd usunąć", scope), toBox, asBox, debtBox, info], "Usuń", () => {
     const list = hit(), how = scope.value;
@@ -789,7 +826,7 @@ function smallForm(title, fields, saveLabel, saveFn, first, look) {
       h("div", { className: "btns" }, h("button", { className: "btn " + (look || "main"), type: "submit" }, saveLabel),
         h("button", { className: "btn", type: "button", onclick: () => dlg.close() }, "Anuluj"))));
   document.body.append(dlg);
-  dlg.showModal();
+  openDialog(dlg);
   first.focus();
 }
 function goalForm(g, price) {
@@ -991,7 +1028,52 @@ const tipCard = t => h("section", { className: "card tip" }, ico(TIP_ICON[t.leve
     t.action && t.action.go !== view && h("button", { className: "link", type: "button", onclick: () => runTip(t.action) }, t.action.label + " ›")),
   h("button", { className: "x", type: "button", title: "Ukryj na 30 dni", "aria-label": "Ukryj na 30 dni: " + t.title, onclick: () => hideTip(t) }, viewIcon(DRAW.close)));
 
+/* ---------- Do zapłaty ---------- */
+// Rachunki i raty miesiąca do odhaczania. Niczego nie dolicza: budżet już ma te kwoty.
+const isBill = c => (c.group === "mieszkanie" || c.group === "raty") && !c.minus;
+function toPay(m) {
+  const paid = (S.months[m] || {}).paid || [];
+  const list = S.categories.filter(c => isBill(c) && Budzet.value(S, c, m) > 0).map(c => ({ c, v: Budzet.value(S, c, m), done: paid.includes(c.id) }));
+  return { list, done: list.filter(x => x.done).length, left: Math.round(list.reduce((a, x) => x.done ? a : a + x.v, 0) * 100) / 100 };
+}
+function payCard(m) {
+  const count = h("span", { className: "sub" }), left = h("b");
+  // Wiersze powstają raz i tylko się zmieniają, bo podmiana w trakcie dotknięcia gubiła odhaczenie
+  const lines = S.categories.filter(isBill).map(c => {
+    const box = h("input", { type: "checkbox", "aria-label": "Zapłacone: " + c.name, "data-key": "pay" + c.id, onchange: e => {
+      const mo = Budzet.month(S, m), was = mo.paid || [];
+      mo.paid = e.target.checked ? [...was, c.id] : was.filter(id => id !== c.id); commit(true);
+    } }), sum = h("b");
+    return { id: c.id, box, sum, row: h("label", { className: "payrow" }, box, h("span", null, c.name), sum) };
+  });
+  const card = h("details", { className: "card grp pay", open: openGroups.has("pay"), ontoggle: e => { e.target.open ? openGroups.add("pay") : openGroups.delete("pay"); } },
+    h("summary", { className: "ghead", "data-key": "pay" }, h("h2", null, "Do zapłaty", count), left), lines.map(x => x.row),
+    h("p", { className: "small soft" }, "Odhacz, gdy zapłacisz. Sumy się nie zmienią, bo budżet już liczy te kwoty."));
+  // Odświeża się razem z kwotami zmienianymi niżej na tym samym ekranie
+  bind(() => {
+    const p = toPay(m);
+    card.hidden = !p.list.length;
+    count.textContent = "zapłacone " + p.done + " z " + p.list.length;
+    left.textContent = p.left ? zl(p.left) : "✓ 0" + NB + "zł";
+    for (const x of lines) {
+      const now = p.list.find(y => y.c.id === x.id);
+      x.row.hidden = !now;
+      if (now) { x.box.checked = now.done; x.sum.textContent = zl(now.v); }
+    }
+  });
+  return card;
+}
+
 /* ---------- Widok: Start ---------- */
+// Wydatki z ostatnich 7 dni i porównanie z poprzednimi 7
+function weekCard() {
+  const from = dayAgo(6), prev = dayAgo(13), now = today();
+  const a = S.expenses.filter(e => e.date >= from && e.date <= now), b = S.expenses.filter(e => e.date >= prev && e.date < from), sum = total(a), was = total(b);
+  if (!a.length) return null;
+  const top = S.categories.map(c => ({ c, v: total(a.filter(e => e.cat === c.id)) })).sort((x, y) => y.v - x.v)[0], d = Math.round(sum - was);
+  return h("section", { className: "card" }, h("div", { className: "ghead plain" }, h("h2", null, "Wydatki z 7 dni"), h("b", null, zl(sum))),
+    h("p", { className: "small soft" }, "Najwięcej: " + top.c.name + ", " + zl(top.v) + "." + (was ? Math.abs(d) < 1 ? " Tyle samo co w poprzednich 7 dniach." : " To o " + zl(Math.abs(d)) + (d > 0 ? " więcej" : " mniej") + " niż w poprzednich 7 dniach." : "")));
+}
 const WEEK = ["niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"];
 const OF = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
 const dayAgo = n => { const x = new Date(); x.setDate(x.getDate() - n); return isoDay(x); };
@@ -1061,8 +1143,11 @@ function drawStart() {
     h("div", { className: "cols" }, h("div", null, hero(st),
     section("Podpowiedź na teraz", list.length > 1 ? "Wszystkie (" + list.length + ")" : "Doradca", () => go("doradca")),
     list.length ? tipCard(list[0]) : h("section", { className: "card" }, "Wszystko w porządku. Nowe podpowiedzi pojawią się, gdy dopiszesz wydatki."),
-    st.live && endCard(st, list.some(t => t.id.startsWith("tempo-")))),
-    h("div", null, recentCard,
+    st.live && endCard(st, list.some(t => t.id.startsWith("tempo-"))),
+    st.live && !st.closed && toPay(st.m).list.length > 0 && h("button", { className: "card topay", type: "button", onclick: () => { cur = st.m; openGroups.add("pay"); go("miesiac"); const p = document.querySelector(".pay"); if (p) p.scrollIntoView({ block: "center" }); } },
+      toPay(st.m).left ? h("span", null, h("b", null, "Do zapłaty w tym miesiącu"), h("span", { className: "small soft" }, "zapłacone " + toPay(st.m).done + " z " + toPay(st.m).list.length)) : h("span", null, h("b", null, "✓ Rachunki i raty opłacone")),
+      h("b", null, (toPay(st.m).left ? zl(toPay(st.m).left) + " " : "") + "›"))),
+    h("div", null, recentCard, weekCard(),
     goal && section("Cel: " + goal.name, "Oszczędzanie", () => go("oszczedzanie")),
     goal && h("section", { className: "card" }, zl(Budzet.balance(S, goal)) + " z " + zl(goal.target), h("div", { className: "bar" }, fill))))
   ];
@@ -1175,13 +1260,14 @@ function closeForm(m) {
   const now = today().slice(0, 7), r = row(m), est = S.categories.filter(c => c.est && Budzet.value(S, c, m) && !Budzet.isOver(S, c, m) && !Budzet.fromExpenses(S, c, m) && !Budzet.fromIncomes(S, c, m));
   const less = S.categories.filter(c => Budzet.fromIncomes(S, c, m) && Budzet.income(S, c, m).part > 0 && Budzet.income(S, c, m).part < Budzet.plan(S, c, m));
   const early = m >= now, st = Budzet.started(S, m);
-  const step = (n, title, text) => h("li", null, h("b", null, title), h("div", { className: "small soft" }, text));
+  const bills = toPay(m), unpaid = bills.done ? bills.list.filter(x => !x.done) : []; // przypomina tylko, gdy ktoś odhacza
+  const step = (n, title, ...text) => h("li", null, h("b", null, title), h("div", { className: "small soft" }, text));
   const dlg = h("dialog", { className: "dlg", "aria-label": "Zamknij miesiąc", onclose: () => dlg.remove() }, h("div", { className: "rules" },
     h("h2", null, "Zamknij: " + full(m)),
     early && h("p", { className: "warn" }, m === now ? "Ten miesiąc jeszcze trwa. Najlepiej zamknąć go po ostatnim dniu." : "Ten miesiąc jeszcze się nie zaczął. Zamknięcie odejmie jego raty od długów."),
     h("ol", { className: "steps" },
       step(1, "Przychody: " + zl(r.sum.przychody), less.length ? "Wpisane wpłaty są mniejsze niż plan: " + less.map(c => c.name).join(", ") + ". Dopisz resztę albo w zakładce Miesiąc rozwiń tę pozycję i wybierz „Więcej nie wpłynie”." : "Czy tyle naprawdę wpłynęło?"),
-      step(2, "Rachunki i raty: " + zl(Math.round((r.sum.mieszkanie + r.sum.raty) * 100) / 100), est.length ? "To wciąż szacunki: " + est.map(c => c.name).join(", ") + "." : "Czy kwoty zgadzają się z rachunkami?"),
+      step(2, "Rachunki i raty: " + zl(Math.round((r.sum.mieszkanie + r.sum.raty) * 100) / 100), est.length ? "To wciąż szacunki: " + est.map(c => c.name).join(", ") + "." : "Czy kwoty zgadzają się z rachunkami?", unpaid.length > 0 && " Nieodhaczone: " + unpaid.map(x => x.c.name).join(", ") + "."),
       step(3, "Codzienne życie: " + zl(r.sum.zycie), st ? "Czy wszystkie wydatki są dopisane?" : "Nie ma wpisanych wydatków, więc liczy się plan.")),
     h("p", null, "Zostaje: ", h("b", { className: sign(r.left) }, zl(r.left))),
     h("div", { className: "btns" },
@@ -1191,7 +1277,7 @@ function closeForm(m) {
       } }, "Zamknij miesiąc"),
       h("button", { className: "btn", type: "button", onclick: () => dlg.close() }, "Jeszcze nie"))));
   document.body.append(dlg);
-  dlg.showModal();
+  openDialog(dlg);
 }
 function drawMonth() {
   const m = cur, i = MONTHS.indexOf(m), closed = isClosed(m), part = rest(m) > 0, [word, cls] = monthState(m);
@@ -1240,6 +1326,7 @@ function drawMonth() {
     h("section", { className: "card openc" }, h("div", null, h("b", null, i ? "Stan na początku miesiąca" : "Stan początkowy"),
         h("div", { className: "small soft" }, m in S.openings ? "wpisany przez Ciebie" : has && i ? "przeniesiony z poprzedniego miesiąca" : "ile masz pieniędzy na start")),
       h("button", { className: "spent", type: "button", "data-key": "stan", "aria-label": "Zmień stan na początku miesiąca", onclick: () => { flush(); openingForm(m); } }, has ? live("span", "", () => zl(F().start)) : "Wpisz")),
+    !closed && payCard(m),
     ...GROUPS.map(group),
     h("section", { className: "card sums" },
       line("Przychody", () => row(m).sum.przychody),
@@ -1359,7 +1446,7 @@ function drawSummary() {
   const noSpend = isPlan ? [] : months.filter(m => !isClosed(m) && !Budzet.started(S, m));
   // Wynik jest pewny, gdy wszystkie miesiące są zakończone. W pozostałych pokazuję też prognozę z resztą planu.
   const guess = m => Doradca.state(S, R, day, m).expected, hope = Math.round(months.reduce((a, m) => a + guess(m), 0) * 100) / 100;
-  const sure = months.every(whole), lack = isPlan ? [] : months.filter(m => Doradca.incomplete(S, m, day));
+  const sure = months.every(whole), same = !sure && Math.abs(hope - r.left) < .005, lack = isPlan ? [] : months.filter(m => Doradca.incomplete(S, m, day));
   const opt = { month: one || sumP || (years.length === 1 ? years[0] : "") }, open = isPlan ? [] : months.filter(m => m >= now && !isClosed(m));
   return [
     h("h1", null, "Podsumowanie"),
@@ -1375,9 +1462,9 @@ function drawSummary() {
         h("div", null, h("span", null, "Przychody"), h("b", null, zl(r.income))),
         h("div", null, h("span", null, "Wydatki"), h("b", null, zl(r.spend))),
         r.saved !== 0 && h("div", null, h("span", null, r.saved > 0 ? "Odłożone na cele" : "Wypłacone z celów"), h("b", null, zl(Math.abs(r.saved)))),
-        h("div", { className: "big" }, h("span", null, isPlan ? (r.left < 0 ? "Zabraknie" : "Zostanie") : sure ? (r.left < 0 ? "Zabrakło" : "Zostało") : "Zostaje według wpisów"),
-          h("b", { className: isPlan || sure ? sign(r.left) : "" }, isPlan || sure ? zl(Math.abs(r.left)) : zl(r.left))),
-        !sure && !isPlan && h("div", null, h("span", null, one && one >= now ? "Prognoza na koniec miesiąca" : "Z prognozą reszty wydatków"), h("b", { className: sign(hope) }, zl(hope)))),
+        h("div", { className: "big" }, h("span", null, isPlan ? (r.left < 0 ? "Zabraknie" : "Zostanie") : same ? (months.every(m => !isClosed(m) && !Budzet.started(S, m) && !S.incomes.some(e => e.date.startsWith(m))) ? "Wynik według planu" : one && one >= now ? "Prognoza na koniec miesiąca" : "Wynik z wpisów i prognozy") : sure ? (r.left < 0 ? "Zabrakło" : "Zostało") : "Zostaje według wpisów"),
+          h("b", { className: isPlan || sure || same ? sign(r.left) : "" }, isPlan || sure ? zl(Math.abs(r.left)) : zl(r.left))),
+        !sure && !isPlan && !same && h("div", null, h("span", null, one && one >= now ? "Prognoza na koniec miesiąca" : "Z prognozą reszty wydatków"), h("b", { className: sign(hope) }, zl(hope)))),
       lack.length > 0 && h("div", { className: "warn" }, "Wygląda na to, że brakuje wydatków: " + lack.map(full).join(", ") + ". Wynik z wpisów może być za wysoki."),
       !isPlan && h("p", { className: "small soft" }, "Rachunki, raty i stałe przychody liczę z kwot w budżecie, a codzienne życie z wpisanych wydatków." + (noSpend.length ? " Bez wydatków, więc według planu: " + noSpend.map(full).join(", ") + "." : "") + (open.length ? " Jeszcze niezakończone, więc kwoty się zmienią: " + open.map(full).join(", ") + "." : ""))),
 
@@ -1400,7 +1487,7 @@ function drawSummary() {
     done.length > 1 && h("section", { className: "card" }, h("h2", null, "Miesiąc po miesiącu"), [...done].reverse().map(m => {
       const x = Doradca.report(S, R, [m]);
       return h("button", { className: "item", type: "button", "data-key": "m" + m, "aria-pressed": String(sumP === m), onclick: () => { sumP = m; render(); const p = document.querySelector('[data-key="okres"]'); if (p) p.focus({ preventScroll: true }); } },
-        h("span", { className: "nm" }, full(m) + (isClosed(m) ? "" : m === now ? " (trwa)" : m > now ? " (przed Tobą)" : Doradca.incomplete(S, m, day) ? " (brakuje wpisów)" : ""), h("span", { className: "sub" }, "przychody " + zl(x.income) + " · wydatki " + zl(x.spend) + (whole(m) ? "" : " · prognoza " + signed(guess(m))))), h("b", { className: whole(m) ? sign(x.left) : "" }, signed(x.left)));
+        h("span", { className: "nm" }, full(m) + (isClosed(m) ? "" : m === now ? " (trwa)" : m > now ? " (przed Tobą)" : Doradca.incomplete(S, m, day) ? " (brakuje wpisów)" : ""), h("span", { className: "sub" }, "przychody " + zl(x.income) + " · wydatki " + zl(x.spend) + (whole(m) || Math.abs(guess(m) - x.left) < .005 ? "" : " · prognoza " + signed(guess(m))))), h("b", { className: whole(m) ? sign(x.left) : "" }, signed(x.left)));
     }))
   ];
 }
