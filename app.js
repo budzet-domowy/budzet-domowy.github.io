@@ -165,25 +165,31 @@ const formBtns = (label, add, close) => h("div", { className: "btns" },
   h("button", { className: "btn", type: "button", onclick: close }, "Anuluj"));
 const draftMoney = (d, key, label) => moneyBox({ label, get: () => d[key], set: v => { d[key] = v; }, empty: () => { d[key] = null; } });
 
-const ADD_LABEL = { przychody: "+ Dodaj przychód", mieszkanie: "+ Dodaj rachunek", zycie: "+ Dodaj pozycję", raty: "+ Dodaj ratę" };
+const ADD_LABEL = { przychody: "+ Dodaj przychód", mieszkanie: "+ Dodaj rachunek", zycie: "+ Dodaj kategorię", raty: "+ Dodaj ratę" };
+// Kategoria o tej samej nazwie w grupie (wielkość liter bez znaczenia)
+const sameName = (group, n) => S.categories.find(c => c.group === group && c.name.trim().toLocaleLowerCase("pl") === n.toLocaleLowerCase("pl"));
 function addEntry(g, m) {
+  const life = g.id === "zycie";
   return folded(ADD_LABEL[g.id], "", close => {
     const d = { amount: null };
-    const name = h("input", { type: "text", maxLength: 60, placeholder: g.id === "przychody" ? "Np. premia, zwrot podatku" : "" });
-    const when = h("select", null,
+    const name = h("input", { type: "text", maxLength: 60, placeholder: g.id === "przychody" ? "Np. premia, zwrot podatku" : life ? "Np. zwierzęta, rozrywka" : "" });
+    const track = h("input", { type: "checkbox", checked: true });
+    const when = h("select", { onchange: () => { track.checked = when.value !== "raz"; } },
       h("option", { value: "raz" }, "tylko " + full(m)),
-      h("option", { value: "stale" }, "co miesiąc, od: " + full(m)));
+      h("option", { value: "stale", selected: life }, "co miesiąc, od: " + full(m)));
     return h("div", { className: "rules" },
       h("label", null, "Nazwa", name),
-      h("div", { className: "field" }, "Kwota", h("div", null, draftMoney(d, "amount", "Kwota nowej pozycji"))),
+      h("div", { className: "field" }, life ? "Planowana kwota na miesiąc (możesz zostawić puste)" : "Kwota", h("div", null, draftMoney(d, "amount", "Kwota nowej pozycji"))),
       h("label", null, "Kiedy", when),
+      life && h("label", { className: "check" }, track, "Liczona z wydatków bieżących"),
       formBtns("Dodaj", () => {
         const n = name.value.trim();
         if (!n) return toast("Najpierw wpisz nazwę.");
-        if (!d.amount) return toast("Wpisz kwotę większą niż 0.");
-        addCategory({ group: g.id, name: n, amount: d.amount, from: m, to: when.value === "raz" ? m : "", track: g.id === "zycie" && when.value !== "raz" });
+        if (!d.amount && !life) return toast("Wpisz kwotę większą niż 0.");
+        if (life && sameName(g.id, n)) return toast("Kategoria „" + n + "” już istnieje.");
+        addCategory({ group: g.id, name: n, amount: d.amount || 0, from: m, to: when.value === "raz" ? m : "", track: life && track.checked });
         commit(true);
-        toast("Dodano: " + n + ", " + zl(d.amount) + ".");
+        toast("Dodano: " + n + (d.amount ? ", " + zl(d.amount) : "") + ".");
       }, close));
   });
 }
@@ -197,11 +203,14 @@ const total = list => Math.round(list.reduce((a, e) => a + e.amount, 0) * 100) /
 
 function expenseForm(edit) {
   const cats = S.categories.filter(c => c.track || (edit && c.id === edit.cat));
-  if (!cats.length) return toast("Najpierw włącz „liczona z wydatków bieżących” w zasadach kategorii (Kwoty domyślne).");
   const date = h("input", { type: "date", required: true, value: edit ? edit.date : today() });
   const amount = h("input", { type: "text", inputMode: "decimal", autocomplete: "off", placeholder: "0,00", value: edit ? String(edit.amount).replace(".", ",") : "" });
-  const cat = h("select", null, h("option", { value: "" }, "Wybierz kategorię"),
-    cats.map(c => h("option", { value: c.id, selected: !!edit && c.id === edit.cat }, c.name)));
+  const NEW = "+", newName = h("input", { type: "text", maxLength: 60, autocomplete: "off", placeholder: "Np. zwierzęta, rozrywka" });
+  const newBox = h("label", { hidden: true }, "Nazwa nowej kategorii", newName);
+  const newOpt = h("option", { value: NEW }, "+ Nowa kategoria…");
+  const cat = h("select", { onchange: () => { newBox.hidden = cat.value !== NEW; if (!newBox.hidden) newName.focus(); } },
+    h("option", { value: "" }, "Wybierz kategorię"),
+    cats.map(c => h("option", { value: c.id, selected: !!edit && c.id === edit.cat }, c.name)), newOpt);
   const note = h("input", { type: "text", maxLength: 120, autocomplete: "off", placeholder: "Np. Biedronka, buty dla syna", value: edit ? edit.note : "" });
   const info = h("p", { className: "small soft" }), msg = h("p", { className: "msg", role: "status" });
   const say = (text, bad) => { msg.textContent = text; msg.className = "msg " + (bad ? "neg" : "pos"); };
@@ -216,6 +225,15 @@ function expenseForm(edit) {
     if (!cat.value) { say("Wybierz kategorię.", true); return cat.focus(); }
     const closed = [m, edit && edit.date.slice(0, 7)].find(x => x && isClosed(x));
     if (closed) return say("Miesiąc " + full(closed) + " jest zamknięty. Otwórz go ponownie w zakładce Miesiąc.", true);
+    if (cat.value === NEW) {
+      const n = newName.value.trim();
+      if (!n) { say("Wpisz nazwę nowej kategorii.", true); return newName.focus(); }
+      let c = sameName("zycie", n);
+      if (c && !c.track) return say("Kategoria „" + c.name + "” już istnieje, ale ma stałą kwotę. Możesz to zmienić w: Kwoty domyślne, Zasady.", true);
+      if (!c) c = addCategory({ group: "zycie", name: n });
+      if (![...cat.options].some(o => o.value === c.id)) newOpt.before(h("option", { value: c.id }, c.name));
+      cat.value = c.id; newName.value = ""; newBox.hidden = true;
+    }
     const x = { id: edit ? edit.id : "w-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
       date: date.value, amount: v, cat: cat.value, note: note.value.trim() };
     Budzet.putExpense(S, x);
@@ -240,6 +258,7 @@ function expenseForm(edit) {
         h("label", null, "Data", date)),
       info,
       h("label", null, "Kategoria", cat),
+      newBox,
       h("label", null, "Opis (opcjonalnie)", note),
       msg,
       h("div", { className: "btns" },
@@ -311,10 +330,10 @@ function progress(c, m) {
   const fill = h("i"), text = h("span");
   const box = h("div", { className: "prog" }, h("div", { className: "bar" }, fill), text);
   bind(() => {
-    const s = Budzet.spent(S, c, m), p = Budzet.plan(S, c, m), pct = p ? s / p * 100 : s ? Infinity : 0;
+    const s = Budzet.spent(S, c, m), p = Budzet.plan(S, c, m), pct = p ? s / p * 100 : 0;
     fill.style.width = Math.min(100, pct) + "%";
     box.className = "prog " + (pct > 100 ? "red" : pct > 80 ? "yellow" : "green");
-    text.textContent = "wydane " + zl(s) + " z " + zl(p) + (pct > 100 ? " · ponad plan o " + zl(Math.round((s - p) * 100) / 100) : p ? " · " + Math.floor(pct) + "%" : "");
+    text.textContent = !p ? "wydane " + zl(s) + " · plan nieustalony" : "wydane " + zl(s) + " z " + zl(p) + (pct > 100 ? " · ponad plan o " + zl(Math.round((s - p) * 100) / 100) : " · " + Math.floor(pct) + "%");
   });
   return box;
 }
@@ -814,6 +833,7 @@ function drawDefaults() {
       const add = () => {
         const n = name.value.trim();
         if (!n) { toast("Najpierw wpisz nazwę kategorii."); return name.focus(); }
+        if (g.id === "zycie" && sameName(g.id, n)) return toast("Kategoria „" + n + "” już istnieje.");
         addCategory({ group: g.id, name: n });
         commit(true);
         toast("Dodano: " + n + ". Wpisz teraz kwotę.");
