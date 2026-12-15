@@ -242,7 +242,9 @@ const Budzet = (() => {
       { goal: e.goal, date: e.date, amount: round(e.amount), note: text(e.note) });
     const ideas = list(d.ideas, "błędny pomysł", e => text(e.name) && num(e.amount) && mon(e.from) &&
       { name: e.name, amount: e.amount, from: e.from, once: !!e.once, on: !!e.on });
-    return { app: "budzet-domowy", v: VERSION, categories, months, expenses, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    const hidden = {}; // ukryte podpowiedzi: id i dzień, do którego mają być ukryte
+    for (const k in d.hidden || {}) if (isDate(d.hidden[k])) hidden[k] = d.hidden[k];
+    return { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
   }
 
   // Pusty szablon dla urządzenia bez Twoich danych
