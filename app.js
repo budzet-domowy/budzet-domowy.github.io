@@ -63,7 +63,7 @@ function live(tag, cls, text, val) {
   bind(() => { e.textContent = text(); e.className = (cls + " " + (val ? sign(val()) : "")).trim(); });
   return e;
 }
-function patch() { R = Budzet.calc(S); binds.forEach(f => f()); }
+function patch() { if (!S) return; R = Budzet.calc(S); binds.forEach(f => f()); }
 // Zatwierdza kwotę, która jest właśnie wpisywana
 function flush() { const a = document.activeElement; if (a && a.matches("input")) a.blur(); }
 function render(keepScroll) {
@@ -95,8 +95,126 @@ function toast(text, action, fn) {
   toastTimer = setTimeout(() => t.className = "", action ? 9000 : 4000);
 }
 
+/* ---------- Automatyczne kopie (IndexedDB) ----------
+   Druga pamięć w tym urządzeniu: jedna kopia na dzień ze zmianami plus kopie sprzed ryzykownych kroków.
+   S.saved to chwila ostatniej zmiany: po niej wiadomo, który zapis jest nowszy. */
+const DAYS = 14, EXTRA = 5;
+let dbOpen = null;
+function db() {
+  if (!dbOpen) {
+    const p = dbOpen = new Promise((ok, bad) => {
+      const q = indexedDB.open("budzet-domowy-kopie", 1);
+      q.onupgradeneeded = () => q.result.createObjectStore("kopie", { keyPath: "id" });
+      q.onsuccess = () => {
+        q.result.onclose = q.result.onversionchange = () => { q.result.close(); if (dbOpen === p) dbOpen = null; };
+        ok(q.result);
+      };
+      q.onerror = () => bad(q.error);
+    });
+  }
+  return dbOpen;
+}
+async function store(mode, work, again) {
+  let timer;
+  try {
+    return await Promise.race([
+      db().then(d => new Promise((ok, bad) => {
+        const t = d.transaction("kopie", mode), q = work(t.objectStore("kopie"));
+        t.oncomplete = () => ok(q && q.result);
+        t.onerror = t.onabort = () => bad(t.error);
+      })),
+      new Promise((_, bad) => { timer = setTimeout(() => bad(new Error("brak odpowiedzi")), 4000); })
+    ]);
+  } catch (e) {
+    dbOpen = null; // zerwane połączenie: jedna ponowna próba na nowym
+    if (again) throw e;
+    return store(mode, work, true);
+  } finally { clearTimeout(timer); }
+}
+// Lista od najnowszej; null = pamięć kopii nie działa
+const autoList = () => store("readonly", s => s.getAll()).then(l => l.sort((a, b) => b.time - a.time)).catch(() => null);
+async function putCopy(rec) {
+  await store("readwrite", s => { s.put(rec); });
+  const all = await autoList() || [];
+  const old = [...all.filter(r => !r.why).slice(DAYS), ...all.filter(r => r.why).slice(EXTRA)];
+  if (old.length) await store("readwrite", s => { old.forEach(r => s.delete(r.id)); }).catch(() => {});
+}
+// Bez „why”: kopia dnia. Z „why”: osobna kopia sprzed ryzykownego kroku. Zwraca, czy dane są bezpieczne.
+async function keep(why) {
+  if (!S && !why) return true;
+  const rec = { id: why ? "przed-" + Date.now() : today(), time: Date.now(), why: why || "", saved: S ? S.saved : 0, text: S && JSON.stringify(S) };
+  try {
+    if (!rec.text) { // ekran powitalny: ocal dzisiejszą kopię, zanim zastąpią ją nowe dane
+      const list = await autoList();
+      if (!list) return false;
+      const last = list.find(r => r.id === today());
+      if (!last) return true;
+      rec.text = last.text; rec.time = last.time; rec.saved = last.saved;
+    }
+    await putCopy(rec);
+    return true;
+  } catch (e) { return false; }
+}
+const safeToReplace = async why => await keep(why) ||
+  confirm("Nie udało się odłożyć obecnych danych na listę automatycznych kopii.\n\nNajbezpieczniej kliknąć „Anuluj” i najpierw zapisać kopię do pliku. Kontynuować mimo to?");
+let keepTimer = 0;
+function keepSoon() { clearTimeout(keepTimer); keepTimer = setTimeout(() => { keepTimer = 0; keep(); }, 800); }
+function keepNow() { if (!keepTimer) return Promise.resolve(); clearTimeout(keepTimer); keepTimer = 0; return keep(); }
+// Przed pierwszą zmianą dnia odkłada stan z początku dnia, jeśli nie ma go jeszcze w żadnej kopii
+let startedDay = "";
+function keepDayStart(text) {
+  const day = today();
+  if (startedDay === day || !text) return;
+  startedDay = day;
+  let saved;
+  try { saved = JSON.parse(text).saved || 0; } catch (e) { return; }
+  autoList().then(l => {
+    if (l && !l.some(r => r.id === "start-" + day || (r.id !== day && r.saved === saved))) return putCopy({ id: "start-" + day, time: Date.now(), why: "stan sprzed pierwszej zmiany tego dnia", saved, text });
+  }).catch(() => {});
+}
+// Po otwarciu: uzupełnia kopię, gdy jest starsza, a gdy jest nowsza niż główny zapis, pyta
+async function compareCopies() {
+  const data = S, list = await autoList();
+  if (!list || S !== data) return;
+  const best = list.reduce((a, r) => !a || (r.saved || 0) > (a.saved || 0) ? r : a, null);
+  if (!best || (best.saved || 0) < S.saved) return keep();
+  if (best.saved === S.saved || !best.saved) return;
+  // Najpierw osobna kopia, żeby nowsze dane nie przepadły niezależnie od odpowiedzi
+  try { await putCopy({ ...best, id: "przed-" + Date.now(), why: "nowsza niż główny zapis" }); } catch (e) { return; }
+  if (confirm("Ostatnim razem główny zapis się nie udał, ale w automatycznej kopii z " + when(best.time) + " są nowsze dane.\n\nPrzywrócić je?")) restore(best, true);
+  else save();
+}
+const when = t => new Date(t).toLocaleString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+async function restore(rec, sure) {
+  let data;
+  try { data = Budzet.normalize(JSON.parse(rec.text)); }
+  catch (e) { return alert("Tej kopii nie da się odczytać. Wybierz inną."); }
+  if (S && !sure && !confirm("Przywrócić dane z " + when(rec.time) + "?\n\nZastąpią obecne dane. Obecne zostaną odłożone na tę listę, więc będzie można do nich wrócić.")) return;
+  if (!await safeToReplace("przed przywróceniem innej kopii")) return;
+  S = data; fMonth = null; fCat = "";
+  if (save()) { view = "miesiac"; start(); toast("Przywrócono dane z " + when(rec.time) + "."); }
+}
+const copyRow = r => h("div", { className: "exp auto" },
+  h("div", { className: "nm" }, when(r.time), h("div", { className: "sub" }, r.why || "ostatni stan z tego dnia")),
+  h("button", { className: "btn", type: "button", "aria-label": "Przywróć dane z " + when(r.time), onclick: () => restore(r) }, "Przywróć"));
+function autoCard() {
+  const box = h("div", null, h("p", { className: "soft" }, "Wczytuję listę…"));
+  keepNow().then(autoList).then(list => box.replaceChildren(...(!list
+    ? [h("p", { className: "neg" }, "Automatyczne kopie teraz nie działają w tej przeglądarce. Zapisuj kopię do pliku.")]
+    : list.length ? list.map(copyRow)
+    : [h("p", { className: "soft" }, "Nie ma jeszcze automatycznych kopii. Pierwsza powstanie po najbliższej zmianie.")])));
+  return h("section", { className: "card" }, h("h2", null, "Automatyczne kopie w tym urządzeniu"),
+    h("p", { className: "soft" }, "Aplikacja sama zapisuje kopię w każdym dniu, w którym coś zmienisz, i trzyma " + DAYS + " ostatnich dni. Po pomyłce możesz wrócić do stanu z wcześniejszego dnia."),
+    h("p", { className: "small soft" }, "Nie zastępują pliku: zgubienie telefonu albo wyczyszczenie danych przeglądarki usunie też te kopie."), box);
+}
+
 /* ---------- Zapis ---------- */
+const localText = () => { try { return localStorage.getItem(KEY); } catch (e) { return null; } };
 function save() {
+  if (!S) return false;
+  keepDayStart(localText());
+  S.saved = Math.max(Date.now(), (S.saved || 0) + 1);
+  keepSoon();
   try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
   catch (e) { alert("Nie udało się zapisać danych w tym urządzeniu. Zrób kopię zapasową (zakładka Kopia), zanim zamkniesz aplikację."); return false; }
 }
@@ -952,6 +1070,7 @@ function importButton(label, cls) {
     catch (e) { f.value = ""; return alert("Nie udało się wczytać pliku. " + (e instanceof SyntaxError ? "To nie jest plik kopii zapasowej." : e.message) + "\n\nTwoje obecne dane nie zostały zmienione."); }
     f.value = "";
     if (S && !confirm("Wczytać kopię „" + file.name + "”?\n\nZastąpi ona wszystkie dane, które są teraz w tym urządzeniu.")) return;
+    if (!await safeToReplace("przed wczytaniem pliku")) return;
     S = data; fMonth = null; fCat = "";
     if (save()) { view = "miesiac"; start(); toast("Wczytano dane z kopii."); }
   } });
@@ -962,16 +1081,21 @@ function drawBackup() {
     h("h1", null, "Kopia zapasowa"),
     h("p", { className: "soft" }, "Dane są tylko w tym urządzeniu i w tej przeglądarce. Jeśli wyczyścisz dane przeglądarki albo zgubisz telefon, odzyskasz je tylko z kopii. Rób ją np. po każdym zamkniętym miesiącu."),
     h("section", { className: "card" }, h("h2", null, "Wszystkie dane (plik JSON)"),
-      h("p", { className: "soft" }, S.lastBackup ? "Ostatnia kopia: " + S.lastBackup.split("-").reverse().join(".") : "Nie masz jeszcze żadnej kopii."),
+      h("p", { className: "soft" }, S.lastBackup ? "Ostatnia kopia: " + S.lastBackup.split("-").reverse().join(".") : "Nie masz jeszcze kopii w pliku."),
       h("div", { className: "btns" }, h("button", { className: "btn main", onclick: exportJson }, "Zapisz kopię"), importButton("Wczytaj kopię", "")),
       h("p", { className: "small soft" }, "Tym samym plikiem przeniesiesz dane między komputerem a telefonem. Plik nie ma hasła, więc trzymaj go w bezpiecznym miejscu.")),
+    autoCard(),
     h("section", { className: "card" }, h("h2", null, "Pliki do Excela (CSV)"),
       h("div", { className: "btns" },
         h("button", { className: "btn", onclick: () => giveFile("budzet-tabela-" + today() + ".csv", "text/csv", csv()) }, "Zapisz tabelę CSV"),
         h("button", { className: "btn", disabled: !S.expenses.length, onclick: () => giveFile("budzet-wydatki-" + today() + ".csv", "text/csv", csvExpenses()) }, "Zapisz wydatki CSV"))),
     h("section", { className: "card" }, h("h2", null, "Usuwanie danych"),
-      h("div", { className: "btns" }, h("button", { className: "btn danger", onclick: () => {
-        if (!confirm("Usunąć wszystkie dane z tego urządzenia?\n\nTego nie da się cofnąć bez kopii zapasowej.")) return;
+      h("div", { className: "btns" }, h("button", { className: "btn danger", onclick: async () => {
+        if (!confirm("Usunąć wszystkie dane z tego urządzenia, razem z automatycznymi kopiami?\n\nTego nie da się cofnąć bez kopii zapisanej w pliku.")) return;
+        clearTimeout(keepTimer); keepTimer = 0;
+        try { if (window.indexedDB) await store("readwrite", s => { s.clear(); }); }
+        catch (e) { if (!confirm("Nie udało się usunąć automatycznych kopii. Mogą zostać w tym urządzeniu.\n\nUsunąć mimo to resztę danych? Kopie usuniesz wtedy w ustawieniach przeglądarki: „Pliki cookie i dane witryn”.")) return; }
+        S = null;
         localStorage.removeItem(KEY);
         OLD_KEYS.forEach(k => localStorage.removeItem(k));
         localStorage.removeItem(OLD_KEY + "-uszkodzone");
@@ -999,23 +1123,33 @@ function start() {
       h("span", { className: "long" }, v.long), h("span", { className: "short" }, v.short))));
   render();
 }
+// Danych nie trzeba ratować, wystarczy nowsza wersja programu: bez przycisków, które by je zastąpiły
+function needUpdate(text) {
+  document.getElementById("nav").replaceChildren();
+  document.getElementById("add").replaceChildren();
+  document.getElementById("main").replaceChildren(h("section", { className: "card" }, h("h1", null, "Budżet domowy"), h("p", null, text),
+    h("div", { className: "btns" }, h("button", { className: "btn main", type: "button", onclick: () => location.reload() }, "Otwórz ponownie"))));
+}
 function welcome(problem, damaged) {
   document.getElementById("nav").replaceChildren();
   document.getElementById("add").replaceChildren();
+  const auto = h("div"), none = h("p", null, "Na tym urządzeniu nie ma jeszcze danych. Wczytaj plik kopii zapisany na komputerze (zakładka Kopia zapasowa, przycisk Zapisz kopię).");
+  autoList().then(list => { if (!list || !list.length) return; none.textContent = "Możesz też wczytać plik kopii zapisany wcześniej przyciskiem „Zapisz kopię”."; auto.replaceChildren(h("div", { className: "note" }, "W tym urządzeniu są automatyczne kopie Twoich danych. Zacznij od najnowszej:", list.slice(0, 3).map(copyRow))); });
   document.getElementById("main").replaceChildren(h("section", { className: "card" },
     h("h1", null, "Budżet domowy"),
     problem && h("p", { className: "neg" }, problem),
+    auto,
     damaged && h("p", null, "Nic nie zostało skasowane. Możesz zapisać uszkodzone dane do pliku i pokazać go osobie, która pomaga Ci z aplikacją."),
-    !problem && h("p", null, "Na tym urządzeniu nie ma jeszcze danych. Wczytaj plik kopii zapisany na komputerze (zakładka Kopia zapasowa, przycisk Zapisz kopię)."),
+    !problem && none,
     h("p", { className: "soft" }, "Wszystko zostaje w tym urządzeniu. Nic nie jest wysyłane do internetu."),
     h("div", { className: "btns" }, importButton("Wczytaj plik z danymi", "main"),
       damaged && h("button", { className: "btn", onclick: () => giveFile("budzet-uszkodzone-" + today() + ".json", "application/json", damaged) }, "Zapisz uszkodzone dane do pliku"),
-      h("button", { className: "btn", onclick: () => {
-        if (problem && !confirm("Zacząć od pustego szablonu?\n\nZastąpi on dane zapisane w tym urządzeniu.")) return; S = Budzet.template(); save(); start(); } }, "Zacznij od pustego szablonu"))));
+      h("button", { className: "btn", onclick: async () => {
+        if (problem && !confirm("Zacząć od pustego szablonu?\n\nZastąpi on dane zapisane w tym urządzeniu.")) return; if (!await safeToReplace("przed rozpoczęciem od pustego szablonu")) return; S = Budzet.template(); save(); start(); } }, "Zacznij od pustego szablonu"))));
 }
-function boot() {
+async function boot() {
   // Aktualizacja w toku: część plików może być jeszcze ze starej wersji
-  if (Budzet.VERSION !== 3) return welcome("Aplikacja właśnie się aktualizuje. Zamknij ją i otwórz ponownie. Twoje dane są bezpieczne.");
+  if (Budzet.VERSION !== 3) return needUpdate("Aplikacja właśnie się aktualizuje. Zamknij ją i otwórz ponownie. Twoje dane są bezpieczne.");
   let text = null, old = false;
   try {
     text = localStorage.getItem(KEY);
@@ -1025,14 +1159,19 @@ function boot() {
   if (text) {
     try { S = Budzet.normalize(JSON.parse(text)); }
     catch (e) {
-      if (/nowszej wersji/.test(e.message)) return welcome(e.message);
+      if (/nowszej wersji/.test(e.message)) return needUpdate(e.message);
       localStorage.setItem(OLD_KEY + "-uszkodzone", text);
       return welcome("Nie udało się odczytać zapisanych danych. Wczytaj ostatnią kopię zapasową.", text);
     }
+    // Zniknął tylko nowy zapis: automatyczne kopie są nowsze niż dane z dawnej wersji
+    if (old && ((await autoList()) || []).length) { S = null; return welcome(); }
     if (old) save(); // przejście na nowy zapis; stary zostaje pod OLD_KEYS
-    return start();
+    start();
+    return compareCopies();
   }
   if (location.protocol !== "file:") return welcome();
+  // Główny zapis zniknął, ale jest automatyczna kopia: zaproponuj ją zamiast kwot startowych
+  if (((await autoList()) || []).length) return welcome();
   // Na komputerze (otwarte z dysku): pierwsze uruchomienie z prywatnymi kwotami startowymi
   const s = h("script", { src: "../prywatne/moje-kwoty.js" });
   s.onload = () => {
@@ -1043,10 +1182,13 @@ function boot() {
   document.head.append(s);
 }
 
-addEventListener("pagehide", flush);
-document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
+const leaving = () => { flush(); keepNow(); };
+addEventListener("pagehide", leaving);
+document.addEventListener("visibilitychange", () => { if (document.hidden) leaving(); });
 // Ta sama aplikacja otwarta w drugiej karcie: wczytaj zmiany zamiast je nadpisać
 addEventListener("storage", e => {
+  // Dane usunięte w drugiej karcie: ta nie może ich po cichu przywrócić
+  if (S && !localText() && (e.key === KEY || e.key === null)) { clearTimeout(keepTimer); keepTimer = 0; S = null; return welcome(); }
   if (e.key !== KEY || !e.newValue) return;
   try { S = Budzet.normalize(JSON.parse(e.newValue)); } catch (x) { return; }
   document.querySelector("#nav button") ? render(true) : start();

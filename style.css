@@ -157,3 +157,4 @@ td.cell.exp{background:var(--exp)}
 .warn{background:var(--over);color:var(--over-ink);border-radius:10px;padding:10px 12px;margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.warn[hidden]{display:none}
 @media(max-width:520px){div.exp{flex-wrap:wrap}div.exp .nm{flex:1 1 70%}div.exp b{margin-left:auto}.idea label{flex:1 1 100%}}
 @media(max-width:799px){td.cell input,.fromexp{min-height:44px}td.cell .undo{width:34px}td.cell.over input{padding-left:34px;width:104px}}
+div.exp.auto{flex-wrap:nowrap}
