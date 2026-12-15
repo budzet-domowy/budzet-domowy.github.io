@@ -67,6 +67,10 @@ function patch() { R = Budzet.calc(S); binds.forEach(f => f()); }
 // Zatwierdza kwotę, która jest właśnie wpisywana
 function flush() { const a = document.activeElement; if (a && a.matches("input")) a.blur(); }
 function render(keepScroll) {
+  // Po przerysowaniu wraca zaznaczenie na ten sam przycisk (ważne dla klawiatury)
+  const a = document.activeElement, tag = a && a.matches("main button, main select, main summary") && a.tagName;
+  const label = e => e.getAttribute("aria-label") || e.textContent;
+  const was = tag && label(a), nth = tag && [...document.querySelectorAll("main " + tag)].filter(e => label(e) === was).indexOf(a);
   flush();
   const y = scrollY, main = document.getElementById("main");
   binds = [];
@@ -76,6 +80,10 @@ function render(keepScroll) {
   document.querySelectorAll("#nav button").forEach(b =>
     b.getAttribute("data-v") === view ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   scrollTo(0, keepScroll ? y : 0);
+  if (tag && keepScroll) {
+    const e = [...main.querySelectorAll(tag)].filter(e => label(e) === was)[nth];
+    if (e) e.focus({ preventScroll: true });
+  }
 }
 
 let toastTimer;
@@ -196,6 +204,7 @@ function addEntry(g, m) {
 
 /* ---------- Wydatki bieżące ---------- */
 const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const okDate = t => Budzet.isDate(t) && t >= "2020" && t < "2036";
 const catOf = id => S.categories.find(c => c.id === id);
 const inPlan = m => MONTHS.includes(m);
 const byNewest = (a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : S.expenses.indexOf(b) - S.expenses.indexOf(a);
@@ -221,7 +230,7 @@ function expenseForm(edit) {
     e.preventDefault();
     const v = parse(amount.value), m = date.value.slice(0, 7);
     if (!v) { say("Wpisz kwotę większą niż 0, np. 49,90.", true); return amount.focus(); }
-    if (!Budzet.isDate(date.value)) { say("Wybierz datę.", true); return date.focus(); }
+    if (!okDate(date.value)) { say("Wybierz datę z lat 2020–2035.", true); return date.focus(); }
     if (!cat.value) { say("Wybierz kategorię.", true); return cat.focus(); }
     const closed = [m, edit && edit.date.slice(0, 7)].find(x => x && isClosed(x));
     if (closed) return say("Miesiąc " + full(closed) + " jest zamknięty. Otwórz go ponownie w zakładce Miesiąc.", true);
@@ -241,7 +250,7 @@ function expenseForm(edit) {
     if (view === "wydatki") {
       if (fMonth && fMonth !== m) fMonth = m;
       if (fCat && fCat !== x.cat) fCat = "";
-    }
+    } else { fMonth = m; fCat = ""; } // lista otworzy się na miesiącu ostatniego wydatku
     commit(true);
     if (edit) { dlg.close(); return toast("Zapisano zmiany."); }
     say("✓ Zapisano: " + catOf(x.cat).name + ", " + zl(v) + ". Możesz wpisać następny.");
@@ -417,7 +426,7 @@ function moveForm(g, out, edit) {
   ], "Zapisz", () => {
     const v = parse(amount.value);
     if (!v) return "Wpisz kwotę większą niż 0, np. 100.";
-    if (!Budzet.isDate(date.value)) return "Wybierz datę.";
+    if (!okDate(date.value)) return "Wybierz datę z lat 2020–2035.";
     const closed = [date.value.slice(0, 7), edit && edit.date.slice(0, 7)].find(x => x && isClosed(x));
     if (closed) return "Miesiąc " + full(closed) + " jest zamknięty. Otwórz go ponownie w zakładce Miesiąc.";
     const x = { id: edit ? edit.id : newId("w"), goal: g.id, date: date.value, amount: out ? -v : v, note: note.value.trim() };
@@ -488,7 +497,7 @@ function drawSavings() {
   const ended = all.filter(x => isClosed(x.m) || x.m < now), running = all.filter(x => !ended.includes(x));
   const sumEnded = Math.round(ended.reduce((a, x) => a + x.sum, 0) * 100) / 100;
   const monthBox = (x, live) => h("details", { className: "savem" },
-    h("summary", null, h("span", null, full(x.m) + (live ? " (trwa)" : "")), h("b", { className: live ? "" : sign(x.sum) }, live ? "zostało z planu: " + zl(x.sum) : signed(x.sum))),
+    h("summary", null, h("span", null, full(x.m) + (live ? (x.m === now ? " (trwa)" : " (jeszcze się nie zaczął)") : "")), h("b", { className: live ? "" : sign(x.sum) }, live ? "zostało z planu: " + zl(x.sum) : signed(x.sum))),
     x.cats.map(({ c, diff }) => h("div", { className: "savec" }, h("span", null, c.name), h("b", { className: sign(diff) }, signed(diff)))));
   const sim = Budzet.simulate(S, R.rows), on = S.ideas.filter(x => x.on);
   const cmp = (label, a, b) => h("div", null, h("span", null, label), h("span", null, a + " → ", h("b", null, b)));
@@ -525,6 +534,15 @@ function drawSavings() {
 }
 
 /* ---------- Widok: Miesiąc ---------- */
+// Ile z planu kategorii liczonych z wydatków jeszcze nie wydano
+const rest = m => Math.round(S.categories.reduce((a, c) => a + (Budzet.fromExpenses(S, c, m) ? Math.max(0, Budzet.plan(S, c, m) - Budzet.spent(S, c, m)) : 0), 0) * 100) / 100;
+const afterRest = m => Math.round((row(m).left - rest(m)) * 100) / 100;
+function restNote(m) {
+  const p = h("p", { className: "note" }, "Z planu na codzienne życie zostało do wydania jeszcze ", live("b", "", () => zl(rest(m))),
+    ". Jeśli tyle wydasz, w tym miesiącu zostanie ", live("b", "", () => zl(afterRest(m)), () => afterRest(m)), ".");
+  bind(() => { p.hidden = !rest(m); });
+  return p;
+}
 function drawMonth() {
   const m = cur, i = MONTHS.indexOf(m), closed = isClosed(m);
   const go = k => { cur = MONTHS[k]; render(); };
@@ -543,6 +561,7 @@ function drawMonth() {
       h("div", { className: "mstat" },
         h("span", { className: "badge" + (closed ? " closed" : "") }, closed ? "✓ Zamknięty" : "Planowany"),
         h("span", null, "Zostaje: ", live("b", "", () => zl(row(m).left), () => row(m).left)))),
+    !closed && restNote(m),
     closed && h("p", { className: "small soft" }, "Ten miesiąc jest zamknięty, więc kwoty są zablokowane. Żeby coś poprawić, otwórz go ponownie na dole strony."),
     ...GROUPS.map(g => h("section", { className: "card" },
       h("div", { className: "ghead" }, h("h2", null, g.name), live("b", "", () => zl(row(m).sum[g.id]))),
@@ -572,7 +591,7 @@ function drawMonth() {
     h("section", { className: "card" },
       h("h2", null, h("label", { htmlFor: "note" }, "Notatki: co się zmieniło")), h("p"), note),
     closed
-      ? h("button", { className: "btn", onclick: () => { Budzet.reopen(S, m); commit(true); toast("Miesiąc znów jest planowany."); } }, "Otwórz miesiąc ponownie")
+      ? h("button", { className: "btn", onclick: () => { Budzet.reopen(S, m); commit(true); toast("Miesiąc jest otwarty, kwoty się nie zmieniły. Na żółto są te, które różnią się od domyślnych."); } }, "Otwórz miesiąc ponownie")
       : h("div", null,
           h("button", { className: "btn main", onclick: () => { flush(); Budzet.close(S, m); commit(true); toast("Zamknięto: " + full(m) + "."); } }, "Zamknij miesiąc"),
           h("p", { className: "small soft" }, "Kliknij, gdy wpiszesz już prawdziwe kwoty. Późniejsze zmiany kwot domyślnych nie ruszą zamkniętego miesiąca."))
@@ -681,13 +700,15 @@ function drawSummary() {
   const tile = (label, val, cls, sub, hero) => h("div", { className: "card" + (hero ? " hero" : "") },
     h("div", null, label), h("b", { className: cls }, val), h("div", { className: "small soft" }, sub));
   const closed = 24 - R.open, put = Math.round(R.rows.reduce((a, r) => a + r.saved, 0) * 100) / 100;
+  const ahead = Math.round(MONTHS.reduce((a, m) => a + (isClosed(m) ? 0 : rest(m)), 0) * 100) / 100;
   const needSub = R.total >= 0 ? "Plan wychodzi na zero lub na plus"
     : !R.open ? "Wszystkie miesiące są już zamknięte"
     : "żeby wyjść na zero" + (closed ? " (niezamknięte miesiące: " + R.open + ")" : " po 24 miesiącach");
   return [
     h("h1", null, "Podsumowanie"),
+    ahead > 0 && h("p", { className: "note" }, "W miesiącach z wpisanymi wydatkami liczą się tylko te wydatki. Z planu na ich resztę zostało jeszcze " + zl(ahead) + ", więc wynik może spaść do " + zl(Math.round((R.total - ahead) * 100) / 100) + "."),
     h("div", { className: "tiles" },
-      tile("Wynik po 24 miesiącach", zl(R.total), sign(R.total), "Zamknięte miesiące: " + closed + " z 24, reszta to plan" + (put ? ". Po odjęciu " + zl(put) + " odłożonych na cele" : ""), true),
+      tile("Wynik po 24 miesiącach", zl(R.total), sign(R.total), "Zamknięte miesiące: " + closed + " z 24, reszta to plan" + (put > 0 ? ". Po odjęciu " + zl(put) + " odłożonych na cele" : put < 0 ? ". Po dodaniu " + zl(-put) + " wypłaconych z celów" : ""), true),
       tile("Najgorszy miesiąc", zl(R.worst), sign(R.worst), R.worstMonths.length > 3 ? "Miesiące z takim wynikiem: " + R.worstMonths.length : R.worstMonths.map(full).join(", ")),
       tile("Miesiące na minusie", String(R.negative), R.negative ? "neg" : "pos", "z 24 miesięcy"),
       tile("Dorobić lub zaoszczędzić miesięcznie", R.total < 0 && !R.open ? "—" : zl(R.need), "", needSub)),
@@ -712,6 +733,17 @@ function drawDebts() {
       const fill = h("i");
       bind(() => { const d = D(); fill.style.width = (d.start ? Math.min(100, d.paid / d.start * 100) : 0) + "%"; });
       const open = openedDebts.has(c.id);
+      const rules = open && h("div", null, drawRules(c, true));
+      // Własnych zmian raty (innych niż wyrównanie na końcu) nie kasujemy bez pytania
+      const custom = () => c.changes.some(x => x.from !== c.to);
+      const again = () => { if (!custom()) Budzet.replan(S, c); rules.replaceChildren(drawRules(c, true)); };
+      const warn = h("div", { className: "warn" }, live("span", "", () => {
+        const d = D(); return "Raty w budżecie dają razem " + zl(d.planned) + ", a do spłaty zostało " + zl(d.left) + "."; }),
+        h("button", { className: "btn", type: "button", onclick: () => {
+          if (custom() && !confirm("Przeliczyć raty?\n\nTwoje zmiany raty od wybranych miesięcy zostaną usunięte.")) return;
+          Budzet.replan(S, c); commit(true); toast("Raty przeliczone.");
+        } }, "Przelicz raty"));
+      bind(() => { const d = D(); warn.hidden = d.byPlan || !d.rate && !d.planned || !(d.planned > d.left + .004 || (c.to && d.planned < d.left - .004)); });
       return h("section", { className: "card debt" },
         h("div", { className: "top" }, h("h2", null, c.name), live("b", "num", () => zl(D().left))),
         h("div", { className: "bar" }, fill),
@@ -722,17 +754,22 @@ function drawDebts() {
           return [d.rate && !d.byPlan && "Liczba rat do końca przy tej racie: około " + Math.ceil(d.left / d.rate),
             c.to && "ostatnia rata w planie: " + full(c.to), d.byPlan && "kwota to suma zaplanowanych rat"].filter(Boolean).join(" · ");
         }),
+        warn,
         h("div", { className: "btns" }, h("button", { className: "btn", type: "button", "aria-expanded": String(open),
           onclick: () => { open ? openedDebts.delete(c.id) : openedDebts.add(c.id); render(true); } }, open ? "Gotowe" : "✎ Popraw")),
         open && h("div", { className: "fix" },
           h("div", { className: "two" },
             h("div", { className: "field" }, "Zostało do spłaty teraz", h("div", null,
               // Od tej kwoty będą odejmowane raty z miesięcy zamkniętych później
-              moneyBox({ label: "Zostało do spłaty: " + c.name, get: () => D().left, set: v => { c.debt = Math.round((v + D().paid) * 100) / 100; } }))),
+              moneyBox({ label: "Zostało do spłaty: " + c.name, get: () => D().left, set: v => { c.debt = Math.round((v + D().paid) * 100) / 100; again(); } }))),
             h("div", { className: "field" }, "Rata miesięczna", h("div", null,
-              moneyBox({ label: "Rata: " + c.name, get: () => c.amount, set: v => { c.amount = v; } })))),
-          h("p", { className: "small soft" }, "Wpisz kwotę z banku. Kolejne raty odejmą się od niej, gdy zamkniesz następne miesiące."),
-          drawRules(c, true)));
+              moneyBox({ label: "Rata: " + c.name, get: () => c.amount, set: v => {
+                const d = D();
+                if (d.byPlan) c.debt = d.start; // dług zostaje ten sam, zmienia się tylko liczba rat
+                c.amount = v; again();
+              } })))),
+          h("p", { className: "small soft" }, "Wpisz kwotę z banku. Ostatnia rata policzy się sama. Kolejne raty odejmą się od długu, gdy zamkniesz następne miesiące."),
+          rules));
     }),
     h("p", { className: "small soft" }, "To proste odejmowanie wpłaconych rat. Bank może podać inną kwotę, bo liczy odsetki. Wtedy kliknij „Popraw” i wpisz kwotę z banku. Pozycja odejmowana od sumy rat nie zmienia tych kwot.")
   ];
@@ -754,14 +791,8 @@ function addDebt(close) {
       if (!n) return toast("Najpierw wpisz nazwę.");
       if (!d.debt) return toast("Wpisz, ile zostało do spłaty.");
       if (to && to < from) return toast("Ostatnia rata nie może być przed pierwszą.");
-      let end = to;
-      const changes = [];
-      if (!to && d.rate) {
-        const count = Math.ceil(d.debt / d.rate), last = Math.round((d.debt - d.rate * (count - 1)) * 100) / 100;
-        end = MONTHS[MONTHS.indexOf(from) + count - 1] || "";
-        if (end && last !== d.rate) changes.push({ from: end, amount: last }); // ostatnia rata wyrównująca
-      }
-      addCategory({ group: "raty", name: n, amount: d.rate || 0, debt: d.debt, from, to: end, changes });
+      const c = addCategory({ group: "raty", name: n, amount: d.rate || 0, debt: d.debt, from, to });
+      if (!to) Budzet.replan(S, c);
       commit(true);
       toast("Dodano: " + n + (d.rate ? ". Rata jest już w budżecie." : ". Ratę możesz dopisać później."));
     }, close));
@@ -817,11 +848,26 @@ function drawRules(c, inDebts) {
       const n = S.expenses.filter(e => e.cat === c.id).length;
       if (n) return alert("Tej kategorii nie można usunąć, bo ma wpisane wydatki (" + n + "). Najpierw zmień im kategorię albo je usuń w zakładce „Wydatki bieżące”.\n\nJeśli chcesz ją tylko zakończyć, ustaw „Do miesiąca”.");
       if (!confirm("Usunąć kategorię „" + c.name + "”?\n\nZniknie ze wszystkich miesięcy, także zamkniętych, i zmieni ich sumy. Jeśli chcesz ją tylko zakończyć, ustaw „Do miesiąca”.")) return;
-      const before = JSON.stringify(S);
+      // „Cofnij” przywraca tylko tę kategorię, żeby nie ruszyć niczego, co wpisano później
+      const data = S, at = S.categories.indexOf(c), kept = [];
       S.categories = S.categories.filter(x => x !== c);
-      for (const m in S.months) { delete S.months[m].ov[c.id]; delete S.months[m].snap[c.id]; }
+      for (const m in S.months) {
+        const mo = S.months[m];
+        kept.push([m, mo.ov[c.id], mo.snap[c.id], mo.live.includes(c.id)]);
+        delete mo.ov[c.id]; delete mo.snap[c.id]; mo.live = mo.live.filter(id => id !== c.id);
+      }
       commit(true);
-      toast("Usunięto: " + c.name, "Cofnij", () => { S = Budzet.normalize(JSON.parse(before)); commit(true); });
+      toast("Usunięto: " + c.name, "Cofnij", () => {
+        if (S !== data) return toast("Nie można już cofnąć, bo dane zostały wczytane na nowo.");
+        S.categories.splice(at, 0, c);
+        for (const [m, ov, snap, live] of kept) {
+          const mo = S.months[m];
+          if (ov !== undefined) mo.ov[c.id] = ov;
+          if (snap !== undefined && mo.closed) mo.snap[c.id] = snap;
+          if (live && mo.closed) mo.live.push(c.id);
+        }
+        commit(true);
+      });
     } }, "Usuń kategorię"));
 }
 function drawDefaults() {
@@ -953,16 +999,19 @@ function start() {
       h("span", { className: "long" }, v.long), h("span", { className: "short" }, v.short))));
   render();
 }
-function welcome(problem) {
+function welcome(problem, damaged) {
   document.getElementById("nav").replaceChildren();
   document.getElementById("add").replaceChildren();
   document.getElementById("main").replaceChildren(h("section", { className: "card" },
     h("h1", null, "Budżet domowy"),
     problem && h("p", { className: "neg" }, problem),
-    h("p", null, "Na tym urządzeniu nie ma jeszcze danych. Wczytaj plik kopii zapisany na komputerze (zakładka Kopia zapasowa, przycisk Zapisz kopię)."),
+    damaged && h("p", null, "Nic nie zostało skasowane. Możesz zapisać uszkodzone dane do pliku i pokazać go osobie, która pomaga Ci z aplikacją."),
+    !problem && h("p", null, "Na tym urządzeniu nie ma jeszcze danych. Wczytaj plik kopii zapisany na komputerze (zakładka Kopia zapasowa, przycisk Zapisz kopię)."),
     h("p", { className: "soft" }, "Wszystko zostaje w tym urządzeniu. Nic nie jest wysyłane do internetu."),
     h("div", { className: "btns" }, importButton("Wczytaj plik z danymi", "main"),
-      h("button", { className: "btn", onclick: () => { S = Budzet.template(); save(); start(); } }, "Zacznij od pustego szablonu"))));
+      damaged && h("button", { className: "btn", onclick: () => giveFile("budzet-uszkodzone-" + today() + ".json", "application/json", damaged) }, "Zapisz uszkodzone dane do pliku"),
+      h("button", { className: "btn", onclick: () => {
+        if (problem && !confirm("Zacząć od pustego szablonu?\n\nZastąpi on dane zapisane w tym urządzeniu.")) return; S = Budzet.template(); save(); start(); } }, "Zacznij od pustego szablonu"))));
 }
 function boot() {
   // Aktualizacja w toku: część plików może być jeszcze ze starej wersji
@@ -976,8 +1025,9 @@ function boot() {
   if (text) {
     try { S = Budzet.normalize(JSON.parse(text)); }
     catch (e) {
+      if (/nowszej wersji/.test(e.message)) return welcome(e.message);
       localStorage.setItem(OLD_KEY + "-uszkodzone", text);
-      return welcome("Nie udało się odczytać zapisanych danych. Wczytaj ostatnią kopię zapasową.");
+      return welcome("Nie udało się odczytać zapisanych danych. Wczytaj ostatnią kopię zapasową.", text);
     }
     if (old) save(); // przejście na nowy zapis; stary zostaje pod OLD_KEYS
     return start();

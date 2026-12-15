@@ -103,7 +103,12 @@ const Budzet = (() => {
     const live = s.categories.filter(c => tracked(s, c, m)).map(c => c.id);
     Object.assign(month(s, m), { closed: true, snap, live });
   }
-  function reopen(s, m) { Object.assign(month(s, m), { closed: false, snap: {}, live: [] }); }
+  // Po otwarciu kwoty zostają takie, jakie były: różnice od obecnych domyślnych stają się ręcznymi zmianami
+  function reopen(s, m) {
+    const was = s.categories.map(c => [c, plan(s, c, m), value(s, c, m)]);
+    Object.assign(month(s, m), { closed: false, snap: {}, live: [] });
+    for (const [c, p, v] of was) setValue(s, c, m, fromExpenses(s, c, m) ? p : v);
+  }
 
   function calc(s) {
     const rows = [];
@@ -141,9 +146,34 @@ const Budzet = (() => {
       }
       const start = byPlan ? round(paid + planned) : c.debt;
       const next = MONTHS.find(m => !(s.months[m] && s.months[m].closed));
-      list.push({ c, byPlan, start, paid: round(paid), left: Math.max(0, round(start - paid)), rate: next ? value(s, c, next) : 0 });
+      list.push({ c, byPlan, start, paid: round(paid), planned: round(planned), left: Math.max(0, round(start - paid)), rate: next ? value(s, c, next) : 0 });
     }
     return list;
+  }
+
+  // Rozkłada resztę długu na raty od pierwszego otwartego miesiąca; ostatnia rata wyrównuje
+  function replan(s, c) {
+    const d = debts(s).find(x => x.c === c);
+    const months = MONTHS.filter(m => !(s.months[m] && s.months[m].closed) && m >= c.from);
+    if (!d || !months.length || (!c.amount && d.left)) return;
+    if (d.byPlan) c.debt = d.start;
+    c.changes = [];
+    let rem = d.left;
+    if (!rem) {
+      const i = MONTHS.indexOf(months[0]);
+      if (i) { c.to = MONTHS[i - 1]; if (c.from > c.to) c.from = ""; } else c.amount = 0;
+      return;
+    }
+    c.to = "";
+    for (const m of months) {
+      const over = isOver(s, c, m), v = over ? s.months[m].ov[c.id] : defaultValue(c, m);
+      if (v >= rem) {
+        c.to = m;
+        if (!over && v > rem) c.changes = [{ from: m, amount: rem }];
+        return;
+      }
+      rem = round(rem - v);
+    }
   }
 
   // Dane z wersji 1 nie mają przełącznika „liczona z wydatków”: stałe kwoty i wpisy jednorazowe zostają bez zmian
@@ -225,5 +255,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, normalize, template };
+  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
 })();
