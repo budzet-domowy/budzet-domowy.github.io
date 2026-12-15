@@ -1,7 +1,8 @@
 "use strict";
 (() => {
 const { MONTHS, GROUPS } = Budzet;
-const KEY = "budzet-domowy";
+const OLD_KEY = "budzet-domowy";  // zapis sprzed „Wydatków bieżących”, zostaje nietknięty
+const KEY = "budzet-domowy-2";
 const FULL = ["styczeń","luty","marzec","kwiecień","maj","czerwiec","lipiec","sierpień","wrzesień","październik","listopad","grudzień"];
 const SHORT = ["sty","lut","mar","kwi","maj","cze","lip","sie","wrz","paź","lis","gru"];
 const mi = m => Number(m.slice(5)) - 1;
@@ -15,6 +16,8 @@ let view = "miesiac";
 let cur = startMonth();
 const opened = new Set(); // rozwinięte zasady kategorii
 const openedDebts = new Set(); // rozwinięte poprawianie długów
+const openedSpent = new Set(); // rozwinięte listy wydatków w widoku miesiąca
+let fMonth = null, fCat = "";  // filtry listy wydatków (fMonth: null = bieżący miesiąc, "" = wszystkie)
 
 function startMonth() {
   const d = new Date(), k = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
@@ -140,7 +143,7 @@ const undoBtn = (c, m, tab) => h("button", {
 /* ---------- Dodawanie pozycji ---------- */
 function addCategory(props) {
   const id = "wlasna-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, ...props };
+  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, track: props.group === "zycie", ...props };
   // „Mniej na ratach…” ma zostać na końcu swojej grupy
   const i = S.categories.findIndex(x => x.group === c.group && x.minus);
   S.categories.splice(i < 0 ? S.categories.length : i, 0, c);
@@ -161,7 +164,7 @@ const formBtns = (label, add, close) => h("div", { className: "btns" },
   h("button", { className: "btn", type: "button", onclick: close }, "Anuluj"));
 const draftMoney = (d, key, label) => moneyBox({ label, get: () => d[key], set: v => { d[key] = v; }, empty: () => { d[key] = null; } });
 
-const ADD_LABEL = { przychody: "+ Dodaj przychód", mieszkanie: "+ Dodaj rachunek", zycie: "+ Dodaj wydatek", raty: "+ Dodaj ratę" };
+const ADD_LABEL = { przychody: "+ Dodaj przychód", mieszkanie: "+ Dodaj rachunek", zycie: "+ Dodaj pozycję", raty: "+ Dodaj ratę" };
 function addEntry(g, m) {
   return folded(ADD_LABEL[g.id], "", close => {
     const d = { amount: null };
@@ -177,11 +180,163 @@ function addEntry(g, m) {
         const n = name.value.trim();
         if (!n) return toast("Najpierw wpisz nazwę.");
         if (!d.amount) return toast("Wpisz kwotę większą niż 0.");
-        addCategory({ group: g.id, name: n, amount: d.amount, from: m, to: when.value === "raz" ? m : "" });
+        addCategory({ group: g.id, name: n, amount: d.amount, from: m, to: when.value === "raz" ? m : "", track: g.id === "zycie" && when.value !== "raz" });
         commit(true);
         toast("Dodano: " + n + ", " + zl(d.amount) + ".");
       }, close));
   });
+}
+
+/* ---------- Wydatki bieżące ---------- */
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const catOf = id => S.categories.find(c => c.id === id);
+const inPlan = m => MONTHS.includes(m);
+const byNewest = (a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : S.expenses.indexOf(b) - S.expenses.indexOf(a);
+const total = list => Math.round(list.reduce((a, e) => a + e.amount, 0) * 100) / 100;
+
+function expenseForm(edit) {
+  const cats = S.categories.filter(c => c.track || (edit && c.id === edit.cat));
+  if (!cats.length) return toast("Najpierw włącz „liczona z wydatków bieżących” w zasadach kategorii (Kwoty domyślne).");
+  const date = h("input", { type: "date", required: true, value: edit ? edit.date : today() });
+  const amount = h("input", { type: "text", inputMode: "decimal", autocomplete: "off", placeholder: "0,00", value: edit ? String(edit.amount).replace(".", ",") : "" });
+  const cat = h("select", null, h("option", { value: "" }, "Wybierz kategorię"),
+    cats.map(c => h("option", { value: c.id, selected: !!edit && c.id === edit.cat }, c.name)));
+  const note = h("input", { type: "text", maxLength: 120, autocomplete: "off", placeholder: "Np. Biedronka, buty dla syna", value: edit ? edit.note : "" });
+  const info = h("p", { className: "small soft" }), msg = h("p", { className: "msg", role: "status" });
+  const say = (text, bad) => { msg.textContent = text; msg.className = "msg " + (bad ? "neg" : "pos"); };
+  const check = () => { info.textContent = date.value && !inPlan(date.value.slice(0, 7))
+    ? "Budżet obejmuje styczeń 2027 – grudzień 2028. Ten wydatek zapisze się na liście, ale nie zmieni budżetu." : ""; };
+  date.addEventListener("input", check);
+  const submit = e => {
+    e.preventDefault();
+    const v = parse(amount.value), m = date.value.slice(0, 7);
+    if (!v) { say("Wpisz kwotę większą niż 0, np. 49,90.", true); return amount.focus(); }
+    if (!Budzet.isDate(date.value)) { say("Wybierz datę.", true); return date.focus(); }
+    if (!cat.value) { say("Wybierz kategorię.", true); return cat.focus(); }
+    const closed = [m, edit && edit.date.slice(0, 7)].find(x => x && isClosed(x));
+    if (closed) return say("Miesiąc " + full(closed) + " jest zamknięty. Otwórz go ponownie w zakładce Miesiąc.", true);
+    const x = { id: edit ? edit.id : "w-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+      date: date.value, amount: v, cat: cat.value, note: note.value.trim() };
+    Budzet.putExpense(S, x);
+    // Zapisany wydatek ma być od razu widoczny na liście
+    if (view === "wydatki") {
+      if (fMonth && fMonth !== m) fMonth = m;
+      if (fCat && fCat !== x.cat) fCat = "";
+    }
+    commit(true);
+    if (edit) { dlg.close(); return toast("Zapisano zmiany."); }
+    say("✓ Zapisano: " + catOf(x.cat).name + ", " + zl(v) + ". Możesz wpisać następny.");
+    amount.value = note.value = "";
+    amount.focus();
+  };
+  const leave = () => edit || !(amount.value.trim() || note.value.trim()) || confirm("Ten wydatek nie jest jeszcze zapisany. Zamknąć bez zapisywania?");
+  const dlg = h("dialog", { className: "dlg", "aria-label": edit ? "Popraw wydatek" : "Dodaj wydatek",
+    onclose: () => dlg.remove(), oncancel: e => { if (!leave()) e.preventDefault(); } },
+    h("form", { className: "rules", noValidate: true, onsubmit: submit },
+      h("h2", null, edit ? "Popraw wydatek" : "Dodaj wydatek"),
+      h("div", { className: "two" },
+        h("label", null, "Kwota", h("span", { className: "money" }, amount)),
+        h("label", null, "Data", date)),
+      info,
+      h("label", null, "Kategoria", cat),
+      h("label", null, "Opis (opcjonalnie)", note),
+      msg,
+      h("div", { className: "btns" },
+        h("button", { className: "btn main", type: "submit" }, edit ? "Zapisz zmiany" : "Zapisz wydatek"),
+        h("button", { className: "btn", type: "button", onclick: () => { if (leave()) dlg.close(); } }, edit ? "Anuluj" : "Zakończ"))));
+  document.body.append(dlg);
+  check();
+  dlg.showModal();
+  amount.focus();
+}
+
+function expenseRows(list, withCat) {
+  return list.map(e => {
+    const m = e.date.slice(0, 7), c = catOf(e.cat), locked = isClosed(m);
+    const name = (withCat ? c.name + ", " : "") + zl(e.amount) + ", " + e.date.split("-").reverse().join(".");
+    return h("div", { className: "exp" },
+      h("div", { className: "day" }, e.date.slice(8) + "." + e.date.slice(5, 7)),
+      h("div", { className: "nm" }, withCat ? c.name : e.note || "bez opisu",
+        withCat && e.note && h("div", { className: "sub" }, e.note),
+        !(inPlan(m) && Budzet.tracked(S, c, m)) && h("div", { className: "sub" }, "nie wlicza się do budżetu")),
+      h("b", null, zl(e.amount)),
+      !locked && h("button", { className: "gear", type: "button", title: "Popraw", "aria-label": "Popraw: " + name, onclick: () => expenseForm(e) }, "✎"),
+      !locked && h("button", { className: "gear", type: "button", title: "Usuń", "aria-label": "Usuń: " + name, onclick: () => {
+        if (!confirm("Usunąć ten wydatek?\n\n" + c.name + (e.note ? " (" + e.note + ")" : "") + "\n" + zl(e.amount) + ", " + e.date.split("-").reverse().join("."))) return;
+        Budzet.removeExpense(S, e.id);
+        commit(true);
+        toast("Usunięto wydatek.");
+      } }, "✕"));
+  });
+}
+
+function drawExpenses() {
+  const now = today().slice(0, 7);
+  if (fMonth === null) fMonth = now;
+  if (fCat && !catOf(fCat)) fCat = "";
+  const months = [...new Set([...MONTHS, now, ...S.expenses.map(e => e.date.slice(0, 7)), ...(fMonth ? [fMonth] : [])])].sort();
+  const inMonth = S.expenses.filter(e => !fMonth || e.date.startsWith(fMonth));
+  const shown = inMonth.filter(e => !fCat || e.cat === fCat).sort(byNewest);
+  const groups = [...new Set(shown.map(e => e.date.slice(0, 7)))];
+  const used = S.categories.filter(c => c.track || S.expenses.some(e => e.cat === c.id));
+  const pick = id => { fCat = fCat === id ? "" : id; render(true); };
+  return [
+    h("h1", null, "Wydatki bieżące"),
+    h("div", { className: "two filters" },
+      h("label", null, "Miesiąc", h("select", { onchange: e => { fMonth = e.target.value; render(true); } },
+        h("option", { value: "", selected: !fMonth }, "Wszystkie miesiące"),
+        months.map(m => h("option", { value: m, selected: m === fMonth }, full(m))))),
+      h("label", null, "Kategoria", h("select", { onchange: e => { fCat = e.target.value; render(true); } },
+        h("option", { value: "", selected: !fCat }, "Wszystkie kategorie"),
+        used.map(c => h("option", { value: c.id, selected: c.id === fCat }, c.name))))),
+    h("section", { className: "card" },
+      h("div", { className: "ghead" }, h("h2", null, "Razem: " + (fMonth ? full(fMonth) : "wszystkie miesiące")), h("b", null, zl(total(inMonth)))),
+      used.map(c => h("button", { className: "catsum", type: "button", "aria-pressed": String(c.id === fCat), onclick: () => pick(c.id) },
+        h("span", null, c.name), h("b", null, zl(total(inMonth.filter(e => e.cat === c.id)))))),
+      fMonth && !inPlan(fMonth) && h("p", { className: "small soft" }, "Budżet zaczyna się w styczniu 2027 i kończy w grudniu 2028. Wydatki z innych miesięcy są tylko na tej liście.")),
+    !shown.length && h("p", { className: "soft" }, "Nie ma tu jeszcze wydatków. Kliknij „+ Dodaj wydatek”."),
+    ...groups.map(m => {
+      const list = shown.filter(e => e.date.startsWith(m));
+      return h("section", { className: "card" },
+        h("div", { className: "ghead" }, h("h2", null, full(m) + (isClosed(m) ? " ✓ zamknięty" : "")), h("b", null, zl(total(list)))),
+        expenseRows(list, true));
+    })
+  ];
+}
+function showExpenses(m, id) { fMonth = m; fCat = id; view = "wydatki"; render(); }
+
+// Pasek „wydane / zaplanowane”: zielony do 80%, żółty do 100%, czerwony powyżej
+function progress(c, m) {
+  const fill = h("i"), text = h("span");
+  const box = h("div", { className: "prog" }, h("div", { className: "bar" }, fill), text);
+  bind(() => {
+    const s = Budzet.spent(S, c, m), p = Budzet.plan(S, c, m), pct = p ? s / p * 100 : s ? Infinity : 0;
+    fill.style.width = Math.min(100, pct) + "%";
+    box.className = "prog " + (pct > 100 ? "red" : pct > 80 ? "yellow" : "green");
+    text.textContent = "wydane " + zl(s) + " z " + zl(p) + (pct > 100 ? " · ponad plan o " + zl(Math.round((s - p) * 100) / 100) : p ? " · " + Math.floor(pct) + "%" : "");
+  });
+  return box;
+}
+function trackedRow(c, m, normal) {
+  if (!Budzet.fromExpenses(S, c, m)) return h("div", { className: "trk" }, normal, progress(c, m));
+  const key = m + c.id, open = openedSpent.has(key);
+  const list = S.expenses.filter(e => e.cat === c.id && e.date.startsWith(m)).sort(byNewest);
+  return h("div", { className: "trk" },
+    h("div", { className: "row" },
+      h("div", { className: "nm" }, c.name, h("div", { className: "sub" }, "🧾 z wydatków (" + list.length + ")")),
+      h("button", { className: "spent", type: "button", "aria-expanded": String(open), "aria-label": c.name + ": " + zl(Budzet.spent(S, c, m)) + " z wydatków. Pokaż listę.",
+        onclick: () => { open ? openedSpent.delete(key) : openedSpent.add(key); render(true); } },
+        "🧾 " + zl(Budzet.spent(S, c, m)), h("span", { className: "arr" }, open ? "▴" : "▾"))),
+    progress(c, m),
+    open && h("div", { className: "rules" },
+      list.length ? expenseRows(list) : h("p", { className: "small soft" }, "W tym miesiącu nie ma wydatków w tej kategorii, dlatego jest 0 zł."),
+      planRow(c, m)));
+}
+function planRow(c, m) {
+  const r = h("div", null, h("div", { className: "nm" }, "Plan na ten miesiąc"), undoBtn(c, m, 0),
+    moneyBox({ ...cellOpts(c, m), label: "Plan: " + c.name + ", " + full(m), get: () => Budzet.plan(S, c, m) }));
+  bind(() => { r.className = "row" + (Budzet.isOver(S, c, m) ? " over" : "") + (isClosed(m) ? " locked" : ""); });
+  return r;
 }
 
 /* ---------- Widok: Miesiąc ---------- */
@@ -215,8 +370,11 @@ function drawMonth() {
           r.className = "row" + (over ? " over" : "") + (closed ? " locked" : "");
           sub.textContent = over ? "✎ zamiast " + zl(Budzet.baseValue(S, c, m)) : [c.est && "szacunek", c.hint].filter(Boolean).join(" · ");
         });
-        return r;
+        return Budzet.tracked(S, c, m) ? trackedRow(c, m, r) : r;
       }),
+      g.id === "zycie" && S.categories.some(c => Budzet.tracked(S, c, m)) && h("p", { className: "small soft" }, Budzet.started(S, m)
+        ? "🧾 to suma wydatków bieżących. Kliknij kwotę, żeby zobaczyć listę."
+        : !closed && "Pozycje z paskiem pokazują plan. Po pierwszym wydatku wpisanym w tym miesiącu pokażą prawdziwe sumy."),
       !closed && addEntry(g, m))),
     h("section", { className: "card sums" },
       line("Razem przychody", () => row(m).sum.przychody),
@@ -239,7 +397,7 @@ function drawMonth() {
 function drawTable() {
   let r = 0;
   const focusCell = (a, b) => {
-    const e = document.querySelector(`td[data-p="${a}-${b}"] input`);
+    const e = document.querySelector(`td[data-p="${a}-${b}"] :is(input,.fromexp)`);
     if (e && !e.disabled) { e.focus(); return true; }
     return false;
   };
@@ -250,6 +408,11 @@ function drawTable() {
     ...S.categories.filter(c => c.group === g.id).map(c => {
       const a = r++;
       return h("tr", null, h("th", { scope: "row" }, (c.minus ? "− " : "") + c.name), MONTHS.map((m, b) => {
+        if (Budzet.fromExpenses(S, c, m)) return h("td", { className: "cell exp" + (isClosed(m) ? " closed" : ""), "data-p": a + "-" + b },
+          h("button", { className: "fromexp", type: "button", "aria-label": c.name + ", " + full(m) + ": " + zl(Budzet.spent(S, c, m)) + " z wydatków. Pokaż listę.",
+            onclick: () => showExpenses(m, c.id),
+            onkeydown: e => { if (e.key === "ArrowDown" ? focusCell(a + 1, b) : e.key === "ArrowUp" && focusCell(a - 1, b)) e.preventDefault(); } },
+            h("span", null, "🧾"), plain(Budzet.spent(S, c, m))));
         const td = h("td", { "data-p": a + "-" + b }, undoBtn(c, m, -1), money(cellOpts(c, m, e =>
           (e.key === "Enter" || e.key === "ArrowDown") ? focusCell(a + 1, b) : e.key === "ArrowUp" ? focusCell(a - 1, b) : false)));
         bind(() => td.className = "cell" + (Budzet.isOver(S, c, m) ? " over" : "") + (isClosed(m) ? " closed" : ""));
@@ -261,6 +424,7 @@ function drawTable() {
     h("h1", null, "Tabela roczna"),
     h("div", { className: "legend" },
       h("span", null, h("i", { className: "lg-over" }), "kwota zmieniona ręcznie (↺ przywraca domyślną)"),
+      h("span", null, "🧾 suma wydatków bieżących (kliknij, żeby zobaczyć listę)"),
       h("span", null, h("i", { className: "lg-closed" }), "✓ miesiąc zamknięty"),
       h("span", null, "Kwoty w zł. Kliknij komórkę, żeby wpisać kwotę.")),
     h("div", { className: "tscroll", tabIndex: 0, role: "region", "aria-label": "Tabela 24 miesięcy" }, h("table", null,
@@ -422,6 +586,7 @@ function rulesText(c) {
   if (c.from || c.to) t.push([c.from && "od " + short(c.from), c.to && "do " + short(c.to)].filter(Boolean).join(" "));
   if (c.off.length) t.push("bez: " + c.off.map(x => SHORT[x - 1]).join(", "));
   c.changes.forEach(x => t.push("od " + short(x.from) + ": " + zl(x.amount)));
+  if (c.track) t.push("🧾 liczona z wydatków");
   if (c.est) t.push("szacunek");
   if (c.hint) t.push(c.hint);
   return t.join(" · ");
@@ -459,8 +624,11 @@ function drawRules(c, inDebts) {
       } }, "+ Dodaj zmianę kwoty"))),
     !inDebts && c.group === "raty" && !c.minus && h("div", { className: "field" }, "Do spłaty na początku stycznia 2027 (puste = brak)", h("div", null,
       moneyBox({ label: "Kwota do spłaty: " + c.name, get: () => c.debt, set: v => { c.debt = v; }, empty: () => { c.debt = null; } }))),
+    c.group === "zycie" && h("label", { className: "check" }, h("input", { type: "checkbox", checked: c.track, onchange: e => { c.track = e.target.checked; redo(); } }), "Liczona z wydatków bieżących"),
     h("label", { className: "check" }, h("input", { type: "checkbox", checked: c.est, onchange: e => { c.est = e.target.checked; redo(); } }), "To tylko szacunek"),
     h("button", { className: "btn danger", type: "button", onclick: () => {
+      const n = S.expenses.filter(e => e.cat === c.id).length;
+      if (n) return alert("Tej kategorii nie można usunąć, bo ma wpisane wydatki (" + n + "). Najpierw zmień im kategorię albo je usuń w zakładce „Wydatki bieżące”.\n\nJeśli chcesz ją tylko zakończyć, ustaw „Do miesiąca”.");
       if (!confirm("Usunąć kategorię „" + c.name + "”?\n\nZniknie ze wszystkich miesięcy, także zamkniętych, i zmieni ich sumy. Jeśli chcesz ją tylko zakończyć, ustaw „Do miesiąca”.")) return;
       const before = JSON.stringify(S);
       S.categories = S.categories.filter(x => x !== c);
@@ -496,7 +664,6 @@ function drawDefaults() {
 }
 
 /* ---------- Widok: Kopia zapasowa ---------- */
-const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 async function giveFile(name, type, text) {
   const file = new File([text], name, { type });
   // iPhone i iPad: okno „Udostępnij” z opcją „Zachowaj w Plikach”; gdzie indziej zwykłe pobranie
@@ -516,10 +683,15 @@ async function exportJson() {
   if (!await giveFile("budzet-kopia-" + today() + ".json", "application/json", JSON.stringify(S, null, 1))) S.lastBackup = old;
   commit(true);
 }
+// Średnik, przecinek dziesiętny i BOM: tak polski Excel otwiera plik poprawnie
+const csvNum = v => v === null ? "" : String(v).replace(".", ",");
+const csvText = v => '"' + (/^\s*[=+\-@\t]/.test(v) ? "'" : "") + v.replace(/"/g, '""') + '"';
+function csvExpenses() {
+  const list = [...S.expenses].sort((a, b) => -byNewest(a, b));
+  return "﻿" + ["Data;Kwota;Kategoria;Opis", ...list.map(e => [e.date, csvNum(e.amount.toFixed(2)), csvText(catOf(e.cat).name), csvText(e.note)].join(";"))].join("\r\n");
+}
 function csv() {
-  // Średnik, przecinek dziesiętny i BOM: tak polski Excel otwiera plik poprawnie
-  const n = v => v === null ? "" : String(v).replace(".", ",");
-  const t = v => '"' + (/^\s*[=+\-@\t]/.test(v) ? "'" : "") + v.replace(/"/g, '""') + '"';
+  const n = csvNum, t = csvText;
   const out = [["Kategoria", ...MONTHS.map(short)].map(t), ["Stan", ...MONTHS.map(m => isClosed(m) ? "zamknięty" : "plan")].map(t)];
   const sum = (label, f) => out.push([t(label), ...R.rows.map(r => n(f(r)))]);
   for (const g of GROUPS) {
@@ -545,7 +717,7 @@ function importButton(label, cls) {
     catch (e) { f.value = ""; return alert("Nie udało się wczytać pliku. " + (e instanceof SyntaxError ? "To nie jest plik kopii zapasowej." : e.message) + "\n\nTwoje obecne dane nie zostały zmienione."); }
     f.value = "";
     if (S && !confirm("Wczytać kopię „" + file.name + "”?\n\nZastąpi ona wszystkie dane, które są teraz w tym urządzeniu.")) return;
-    S = data;
+    S = data; fMonth = null; fCat = "";
     if (save()) { view = "miesiac"; start(); toast("Wczytano dane z kopii."); }
   } });
   return h("span", null, f, h("button", { className: "btn " + cls, type: "button", onclick: () => f.click() }, label));
@@ -558,13 +730,16 @@ function drawBackup() {
       h("p", { className: "soft" }, S.lastBackup ? "Ostatnia kopia: " + S.lastBackup.split("-").reverse().join(".") : "Nie masz jeszcze żadnej kopii."),
       h("div", { className: "btns" }, h("button", { className: "btn main", onclick: exportJson }, "Zapisz kopię"), importButton("Wczytaj kopię", "")),
       h("p", { className: "small soft" }, "Tym samym plikiem przeniesiesz dane między komputerem a telefonem. Plik nie ma hasła, więc trzymaj go w bezpiecznym miejscu.")),
-    h("section", { className: "card" }, h("h2", null, "Tabela do Excela (plik CSV)"),
-      h("div", { className: "btns" }, h("button", { className: "btn", onclick: () => giveFile("budzet-tabela-" + today() + ".csv", "text/csv", csv()) }, "Zapisz tabelę CSV"))),
+    h("section", { className: "card" }, h("h2", null, "Pliki do Excela (CSV)"),
+      h("div", { className: "btns" },
+        h("button", { className: "btn", onclick: () => giveFile("budzet-tabela-" + today() + ".csv", "text/csv", csv()) }, "Zapisz tabelę CSV"),
+        h("button", { className: "btn", disabled: !S.expenses.length, onclick: () => giveFile("budzet-wydatki-" + today() + ".csv", "text/csv", csvExpenses()) }, "Zapisz wydatki CSV"))),
     h("section", { className: "card" }, h("h2", null, "Usuwanie danych"),
       h("div", { className: "btns" }, h("button", { className: "btn danger", onclick: () => {
         if (!confirm("Usunąć wszystkie dane z tego urządzenia?\n\nTego nie da się cofnąć bez kopii zapasowej.")) return;
         localStorage.removeItem(KEY);
-        localStorage.removeItem(KEY + "-uszkodzone");
+        localStorage.removeItem(OLD_KEY);
+        localStorage.removeItem(OLD_KEY + "-uszkodzone");
         location.reload();
       } }, "Usuń wszystkie dane z urządzenia")))
   ];
@@ -573,6 +748,7 @@ function drawBackup() {
 /* ---------- Start ---------- */
 const VIEWS = {
   miesiac: { long: "Miesiąc", short: "Miesiąc", icon: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4", draw: drawMonth },
+  wydatki: { long: "Wydatki bieżące", short: "Wydatki", icon: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6", draw: drawExpenses },
   tabela: { long: "Tabela roczna", short: "Tabela", icon: "M3 5h18v14H3zM3 10h18M9 5v14M15 5v14", draw: drawTable },
   podsumowanie: { long: "Podsumowanie", short: "Wyniki", icon: "M5 20V10M11 20V4M17 20v-8M21 20H2", draw: drawSummary },
   dlugi: { long: "Długi", short: "Długi", icon: "M3 6h18v12H3zM3 10h18M7 15h4", draw: drawDebts },
@@ -580,6 +756,7 @@ const VIEWS = {
   kopia: { long: "Kopia zapasowa", short: "Kopia", icon: "M12 4v11M8 11l4 4 4-4M4 20h16", draw: drawBackup }
 };
 function start() {
+  document.getElementById("add").replaceChildren(h("button", { className: "btn main", type: "button", onclick: () => { flush(); expenseForm(); } }, "+ Dodaj wydatek"));
   document.getElementById("nav").replaceChildren(...Object.entries(VIEWS).map(([k, v]) =>
     h("button", { type: "button", "data-v": k, onclick: () => { view = k; render(); } },
       svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: v.icon })),
@@ -588,6 +765,7 @@ function start() {
 }
 function welcome(problem) {
   document.getElementById("nav").replaceChildren();
+  document.getElementById("add").replaceChildren();
   document.getElementById("main").replaceChildren(h("section", { className: "card" },
     h("h1", null, "Budżet domowy"),
     problem && h("p", { className: "neg" }, problem),
@@ -597,15 +775,21 @@ function welcome(problem) {
       h("button", { className: "btn", onclick: () => { S = Budzet.template(); save(); start(); } }, "Zacznij od pustego szablonu"))));
 }
 function boot() {
-  let text = null;
-  try { text = localStorage.getItem(KEY); }
+  // Aktualizacja w toku: część plików może być jeszcze ze starej wersji
+  if (Budzet.VERSION !== 2) return welcome("Aplikacja właśnie się aktualizuje. Zamknij ją i otwórz ponownie. Twoje dane są bezpieczne.");
+  let text = null, old = false;
+  try {
+    text = localStorage.getItem(KEY);
+    if (!text) { text = localStorage.getItem(OLD_KEY); old = !!text; }
+  }
   catch (e) { return welcome("Przeglądarka blokuje zapis danych. Wyłącz tryb prywatny i otwórz aplikację ponownie."); }
   if (text) {
     try { S = Budzet.normalize(JSON.parse(text)); }
     catch (e) {
-      localStorage.setItem(KEY + "-uszkodzone", text);
+      localStorage.setItem(OLD_KEY + "-uszkodzone", text);
       return welcome("Nie udało się odczytać zapisanych danych. Wczytaj ostatnią kopię zapasową.");
     }
+    if (old) save(); // przejście na nowy zapis; stary zostaje pod OLD_KEY
     return start();
   }
   if (location.protocol !== "file:") return welcome();

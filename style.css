@@ -1,5 +1,5 @@
 :root{color-scheme:light;--bg:#f5f4f0;--card:#fff;--ink:#23302f;--soft:#5d6a69;--line:#e1e0da;--accent:#27615e;--accent-bg:#e3efed;
---good:#1b7a48;--bad:#b93226;--over:#fff0cf;--over-ink:#7d5200;--closed:#e8eef6;--closed-ink:#2f4f78}
+--good:#1b7a48;--bad:#b93226;--over:#fff0cf;--over-ink:#7d5200;--closed:#e8eef6;--closed-ink:#2f4f78;--exp:#e6effa}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -26,7 +26,7 @@ main.wide{max-width:none}
 .money input{width:124px;min-height:44px;text-align:right;padding:6px 32px 6px 8px;border:1px solid #c9cfcd;border-radius:10px;background:#fff;font-size:1.15rem;font-weight:600}
 .money::after{content:"zł";position:absolute;right:10px;color:var(--soft);pointer-events:none;font-size:.9rem}
 .money input:disabled{background:var(--closed);border-color:transparent;opacity:1;color:var(--ink);-webkit-text-fill-color:currentColor}
-:where(input[type=text],select,textarea){border:1px solid #c9cfcd;border-radius:10px;background:#fff;padding:9px;min-height:44px;max-width:100%}
+:where(input[type=text],input[type=date],select,textarea){border:1px solid #c9cfcd;border-radius:10px;background:#fff;padding:9px;min-height:44px;max-width:100%}
 textarea{width:100%;min-height:84px;resize:vertical}
 
 /* Miesiąc */
@@ -113,3 +113,35 @@ td.cell.over.closed .undo{pointer-events:none}
 @media(max-width:370px){.money input{width:108px}.undo{width:30px}}
 .addbox{margin:10px 0 2px}.fix{margin-top:8px}
 .two>*{min-width:0}.two .money,.two .money input{width:100%}
+
+/* Wydatki bieżące */
+#add{position:fixed;z-index:19;left:0;right:0;bottom:calc(57px + env(safe-area-inset-bottom));padding:8px 12px;background:var(--card);border-top:1px solid var(--line)}
+#add:empty{display:none}#add .btn{width:100%;min-height:48px;font-size:1.05rem}
+main{padding-bottom:calc(160px + env(safe-area-inset-bottom))}
+#toast{bottom:calc(136px + env(safe-area-inset-bottom))}
+#nav button{font-size:.68rem}
+.dlg{width:calc(100% - 20px);max-width:460px;max-height:calc(100dvh - 20px);margin:10px auto auto;padding:0;border:0;border-radius:16px;background:var(--card);color:var(--ink);overflow:auto}
+.dlg::backdrop{background:#23302f99}
+.dlg .rules{margin:0;background:none;padding:16px}.dlg h2{font-size:1.25rem;color:var(--ink)}
+.dlg label .money{display:flex;margin-top:3px}
+.dlg input[type=date]{display:block;width:100%;min-width:0;color:var(--ink);font-size:1rem;margin-top:3px;-webkit-appearance:none;appearance:none}
+.dlg .btn.main{flex:1}.msg{min-height:1.4em;font-weight:600}
+.filters label{font-size:.9rem;color:var(--soft)}.filters select{display:block;width:100%;color:var(--ink);font-size:1rem;margin-top:3px}
+.catsum{display:flex;width:100%;justify-content:space-between;gap:10px;align-items:center;min-height:42px;border:0;border-bottom:1px solid #f0efea;background:none;text-align:left;padding:6px 8px}
+.catsum b{white-space:nowrap}.catsum[aria-pressed=true]{background:var(--accent-bg);border-radius:8px}
+.exp{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #f0efea}.exp:last-child{border-bottom:0}
+td.exp{display:table-cell;padding:0}
+.exp .day{color:var(--soft);font-size:.9rem;flex:none}.exp .nm{flex:1;min-width:0;overflow-wrap:anywhere}.exp .sub{font-size:.8rem;color:var(--soft)}.exp b{white-space:nowrap}
+.trk{border-bottom:1px solid #f0efea;padding-bottom:9px}.trk>.row{border-bottom:0;padding-bottom:3px}
+.prog{font-size:.8rem;color:var(--soft)}.prog .bar{margin:2px 0 3px}
+.prog.green .bar i{background:#2a9a5d}.prog.yellow .bar i{background:#e3a917}.prog.red .bar i{background:var(--bad)}.prog.red{color:var(--bad);font-weight:600}
+.spent{border:1px solid #9db8da;background:var(--exp);color:var(--closed-ink);border-radius:10px;min-height:44px;min-width:124px;padding:6px 10px;text-align:right;font-size:1.1rem;font-weight:700;white-space:nowrap}
+.spent .arr{margin-left:6px;font-size:.8rem}
+td.cell.exp{background:var(--exp)}
+.fromexp{display:flex;justify-content:space-between;align-items:center;gap:4px;width:100%;min-width:88px;min-height:34px;border:0;background:none;padding:4px 8px 4px 4px;font-weight:700;color:var(--closed-ink)}
+.fromexp span{font-size:.7rem}
+@media(min-width:800px){
+ #add{left:auto;right:24px;bottom:24px;padding:0;border:0;background:none}#add .btn{width:auto;border-radius:99px;padding:12px 24px;box-shadow:0 3px 12px #0003}
+ main{padding-bottom:100px}#nav button{font-size:.95rem}#toast{bottom:28px}.dlg{margin-top:12vh}.spent{min-width:150px}
+}
+@media(min-width:800px) and (max-width:1139px){#nav .long{display:none}#nav .short{display:inline}}

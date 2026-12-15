@@ -1,9 +1,9 @@
 // Zapisuje pliki aplikacji w urządzeniu, żeby działała bez internetu. Nie dotyka Twoich danych.
-const CACHE = "budzet-domowy-v3";
+const CACHE = "budzet-domowy-v4";
 const FILES = ["./", "index.html", "style.css", "obliczenia.js", "app.js", "manifest.webmanifest",
   "ikony/icon-192.png", "ikony/icon-512.png", "ikony/apple-touch-icon.png"];
 self.addEventListener("install", e =>
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())));
 self.addEventListener("activate", e =>
   e.waitUntil(caches.keys()
     .then(ks => Promise.all(ks.filter(k => k.startsWith("budzet-domowy-") && k !== CACHE).map(k => caches.delete(k))))

@@ -1,6 +1,7 @@
 "use strict";
 // Dane i obliczenia (bez wyglądu). Kwoty prywatne NIE są zapisane w tym pliku.
 const Budzet = (() => {
+  const VERSION = 2; // wersja zapisu danych
   const MONTHS = [];
   for (const y of [2027, 2028]) for (let m = 1; m <= 12; m++) MONTHS.push(y + "-" + String(m).padStart(2, "0"));
   const GROUPS = [
@@ -28,10 +29,45 @@ const Budzet = (() => {
     return defaultValue(c, m);
   }
   const isOver = (s, c, m) => !!s.months[m] && own(s.months[m].ov, c.id);
-  const value = (s, c, m) => isOver(s, c, m) ? s.months[m].ov[c.id] : baseValue(s, c, m);
+  // Plan: kwota wpisana ręcznie w tym miesiącu albo domyślna
+  const plan = (s, c, m) => isOver(s, c, m) ? s.months[m].ov[c.id] : baseValue(s, c, m);
+
+  /* Wydatki bieżące. Sumy liczone raz na komplet danych; każda zmiana listy je unieważnia. */
+  const sums = new WeakMap();
+  function sumsOf(s) {
+    let t = sums.get(s);
+    if (!t) {
+      t = {};
+      for (const e of s.expenses) {
+        const x = t[e.date.slice(0, 7)] || (t[e.date.slice(0, 7)] = {});
+        x[e.cat] = round((x[e.cat] || 0) + e.amount);
+      }
+      sums.set(s, t);
+    }
+    return t;
+  }
+  // Czy kategoria jest w tym miesiącu liczona z wydatków (w zamkniętym: tak jak w chwili zamknięcia)
+  function tracked(s, c, m) {
+    const mo = s.months[m];
+    return c.group === "zycie" && (mo && mo.closed ? mo.live.includes(c.id) : c.track);
+  }
+  const spent = (s, c, m) => (sumsOf(s)[m] || {})[c.id] || 0;
+  // Od pierwszego wydatku w miesiącu wszystkie takie kategorie pokazują prawdziwe sumy
+  function started(s, m) {
+    const x = sumsOf(s)[m];
+    return !!x && s.categories.some(c => own(x, c.id) && tracked(s, c, m));
+  }
+  const fromExpenses = (s, c, m) => tracked(s, c, m) && started(s, m);
+  const value = (s, c, m) => fromExpenses(s, c, m) ? spent(s, c, m) : plan(s, c, m);
+  function putExpense(s, e) {
+    const i = s.expenses.findIndex(x => x.id === e.id);
+    if (i < 0) s.expenses.push(e); else s.expenses[i] = e;
+    sums.delete(s);
+  }
+  function removeExpense(s, id) { s.expenses = s.expenses.filter(x => x.id !== id); sums.delete(s); }
 
   function month(s, m) {
-    return s.months[m] || (s.months[m] = { ov: {}, note: "", closed: false, snap: {} });
+    return s.months[m] || (s.months[m] = { ov: {}, note: "", closed: false, snap: {}, live: [] });
   }
   function setValue(s, c, m, v) {
     const mo = month(s, m);
@@ -41,9 +77,10 @@ const Budzet = (() => {
   function close(s, m) {
     const snap = {};
     for (const c of s.categories) snap[c.id] = defaultValue(c, m);
-    Object.assign(month(s, m), { closed: true, snap });
+    const live = s.categories.filter(c => tracked(s, c, m)).map(c => c.id);
+    Object.assign(month(s, m), { closed: true, snap, live });
   }
-  function reopen(s, m) { Object.assign(month(s, m), { closed: false, snap: {} }); }
+  function reopen(s, m) { Object.assign(month(s, m), { closed: false, snap: {}, live: [] }); }
 
   function calc(s) {
     const rows = [];
@@ -85,9 +122,20 @@ const Budzet = (() => {
     return list;
   }
 
-  // Sprawdza i porządkuje dane z pliku lub pamięci; błędny plik zgłasza wyjątkiem
+  // Dane z wersji 1 nie mają przełącznika „liczona z wydatków”: stałe kwoty i wpisy jednorazowe zostają bez zmian
+  const defaultTrack = c => c.group === "zycie" && !(c.from && c.from === c.to) &&
+    !["komunikacja", "kieszonkowe", "skladki"].includes(c.id) && !/^\s*(komunikacja|kieszonkowe|zwrot)/i.test(c.name);
+  const isDate = t => {
+    if (typeof t !== "string" || !/^\d{4}-\d\d-\d\d$/.test(t)) return false;
+    const x = new Date(t + "T00:00:00Z");
+    return !isNaN(x) && x.toISOString().slice(0, 10) === t;
+  };
+
+  // Sprawdza i porządkuje dane z pliku lub pamięci; błędny plik zgłasza wyjątkiem.
+  // Starsze dane (wersja 1, bez wydatków) uzupełnia do wersji 2.
   function normalize(d) {
     if (!d || d.app !== "budzet-domowy" || !Array.isArray(d.categories)) throw new Error("To nie jest kopia z tej aplikacji.");
+    if (d.v > VERSION) throw new Error("Te dane pochodzą z nowszej wersji aplikacji. Zamknij ją i otwórz ponownie, żeby się zaktualizowała.");
     const num = v => typeof v === "number" && isFinite(v) && v >= 0;
     const mon = v => MONTHS.includes(v) ? v : "";
     const ids = new Set();
@@ -102,7 +150,8 @@ const Budzet = (() => {
         id: c.id, group: c.group, name: c.name, amount: c.amount, est: !!c.est, minus: !!c.minus,
         hint: typeof c.hint === "string" ? c.hint : "", from: mon(c.from), to: mon(c.to),
         off: (Array.isArray(c.off) ? c.off : []).filter(x => Number.isInteger(x) && x >= 1 && x <= 12),
-        changes, debt: num(c.debt) ? c.debt : null
+        changes, debt: num(c.debt) ? c.debt : null,
+        track: typeof c.track === "boolean" ? c.track && c.group === "zycie" : defaultTrack(c)
       };
     });
     const pick = o => {
@@ -113,9 +162,17 @@ const Budzet = (() => {
     const months = {};
     for (const m of MONTHS) {
       const x = d.months && d.months[m];
-      if (x) months[m] = { ov: pick(x.ov), note: typeof x.note === "string" ? x.note : "", closed: !!x.closed, snap: pick(x.snap) };
+      if (x) months[m] = { ov: pick(x.ov), note: typeof x.note === "string" ? x.note : "", closed: !!x.closed, snap: pick(x.snap),
+        live: (Array.isArray(x.live) ? x.live : []).filter(id => ids.has(id)) };
     }
-    return { app: "budzet-domowy", v: 1, categories, months, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    const eids = new Set();
+    const expenses = (Array.isArray(d.expenses) ? d.expenses : []).map(e => {
+      if (!e || typeof e.id !== "string" || eids.has(e.id) || !isDate(e.date) || !num(e.amount) || !ids.has(e.cat))
+        throw new Error("Plik jest uszkodzony (błędny wydatek).");
+      eids.add(e.id);
+      return { id: e.id, date: e.date, amount: round(e.amount), cat: e.cat, note: typeof e.note === "string" ? e.note : "" };
+    });
+    return { app: "budzet-domowy", v: VERSION, categories, months, expenses, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
   }
 
   // Pusty szablon dla urządzenia bez Twoich danych
@@ -128,5 +185,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { MONTHS, GROUPS, defaultValue, baseValue, isOver, value, month, setValue, close, reopen, calc, debts, normalize, template };
+  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, isDate, month, setValue, close, reopen, calc, debts, normalize, template };
 })();
