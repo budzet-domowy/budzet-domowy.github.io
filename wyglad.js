@@ -9,7 +9,7 @@ const Wyglad = (() => {
   let v = {};
   try { v = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* wygląd domyślny */ }
   const ok = (list, x) => list.some(y => y[0] === x) ? x : list[0][0];
-  v = { theme: ok(THEMES, v.theme), mode: ok(MODES, v.mode), shape: ok(SHAPES, v.shape) };
+  v = { theme: ok(THEMES, v.theme), mode: ok(MODES, v.mode), shape: ok(SHAPES, v.shape), order: v.order && typeof v.order === "object" ? v.order : {}, colors: v.colors && typeof v.colors === "object" ? v.colors : {} };
   function apply() {
     root.dataset.theme = v.theme;
     root.dataset.shape = v.shape;

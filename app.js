@@ -111,12 +111,13 @@ function openDialog(dlg) {
   dlg.showModal();
   if (!S || !shown) return;
   dialogStep();
-  dlg.addEventListener("close", () => { if (!topDialog() && history.state && history.state.dlg) { skipPop = true; history.back(); } });
+  dlg.addEventListener("close", () => { if (!skipPop && !topDialog() && history.state && history.state.dlg) { skipPop = true; history.back(); } });
 }
 history.scrollRestoration = "manual";
 addEventListener("popstate", e => {
   const v = e.state && e.state.v;
-  if (skipPop) { skipPop = false; return; }
+  // Cofnięcie po zamknięciu okna dociera z opóźnieniem. Jeśli w tym czasie otwarto następne, dostaje własny krok.
+  if (skipPop) { skipPop = false; if (topDialog()) dialogStep(); return; }
   if (!S || !shown) return;
   const dlg = topDialog();
   if (dlg) {
@@ -356,7 +357,8 @@ function addEntry(g, m) {
         const n = name.value.trim();
         if (!n) return toast("Najpierw wpisz nazwę.");
         if (!d.amount && !life) return toast("Wpisz kwotę większą niż 0.");
-        if ((life || inc) && sameName(g.id, n, m)) return toast("Kategoria „" + n + "” już istnieje. Kwotę możesz w niej zmienić.");
+        const twin = sameName(g.id, n, m);
+        if (twin && (life || inc || Budzet.value(S, twin, m))) return toast("Kategoria „" + n + "” już istnieje. Kwotę możesz w niej zmienić.");
         const c = addCategory({ group: g.id, name: n, amount: d.amount || 0, from: m, to: when.value === "raz" ? m : "", track: life && track.checked });
         if (!d.amount) openEmpty.add(m + g.id); // pozycja z 0 zł nie może od razu zniknąć w zwiniętej liście
         commit(true);
@@ -603,14 +605,33 @@ function itemForm(c, m) {
     opened.add(c.id); go("domyslne");
     const b = document.querySelector('[data-key="z' + c.id + '"]'); if (b) { const d = b.closest("details"); if (d) d.open = true; b.scrollIntoView({ block: "center" }); }
   }) }, "Daty i zasady");
+  // Rachunki i raty: od razu także kwota w tym miesiącu
+  const bill = isBill(c) && m && !isClosed(m), sum = bill && moneyIn(Budzet.value(S, c, m));
   smallForm(c.name, [h("label", null, "Nazwa", name),
+    bill && h("label", null, "Kwota: " + full(m), boxed(sum)),
+    bill && h("p", { className: "small soft" }, "Kwota zmieni się tylko w tym miesiącu. Na stałe zmienisz ją w „Daty i zasady”."),
     h("div", { className: "btns" },
       h("button", { className: "btn danger", type: "button", onclick: e => leave(e, () => deleteForm(c, m)) }, "Usuń…"),
       rules)],
-    "Zapisz nazwę", () => {
+    bill ? "Zapisz" : "Zapisz nazwę", () => {
       const n = name.value.trim(), other = n && sameName(c.group, n, m);
       if (!n) return "Wpisz nazwę.";
       if (other && other !== c) return "Taka nazwa już jest w tej grupie.";
+      if (bill) {
+        const v = sum.value.trim() || Budzet.value(S, c, m) ? parse(sum.value) : 0; // puste pole przy 0 zł: kwota bez zmian
+        if (Number.isNaN(v)) return "Wpisz kwotę, np. 120,50.";
+        if (v !== Budzet.value(S, c, m)) {
+          Budzet.setValue(S, c, m, v);
+          const d = c.group === "raty" && c.debt !== null && Budzet.debts(S).find(x => x.c === c);
+          if (d && Math.abs(d.planned - d.left) > .004) setTimeout(() => {
+            const data = S, stamp = S.saved;
+            toast("Raty dają teraz razem " + zl(d.planned) + ", a do spłaty jest " + zl(d.left) + ".", "Przelicz raty", () => {
+              if (S !== data || S.saved !== stamp) return toast("W międzyczasie coś się zmieniło. Raty przeliczysz w „Długach”.");
+              Budzet.replan(S, c, true); commit(true); toast("Raty przeliczone.");
+            });
+          });
+        }
+      }
       c.name = n;
     }, rules); // bez kursora w nazwie, żeby telefon nie wysuwał klawiatury
 }
@@ -997,7 +1018,7 @@ const round0 = n => zl(Math.round(n));
 const daysText = n => n === 1 ? "1 dzień" : n + " dni";
 const go = v => { view = v; fBack = null; render(); };
 const forecast = () => Doradca.forecast(S, R, today());
-const section = (title, label, act) => h("div", { className: "sec" }, h("h2", null, title), label && h("button", { className: "link", type: "button", onclick: act }, label + " ›"));
+const section = (title, label, act) => h("div", { className: "sec" }, h("h2", null, title), label && h("button", { className: "link", type: "button", onclick: act }, label + (label.startsWith("+") ? "" : " ›")));
 
 /* ---------- Podpowiedzi ---------- */
 const TIP_ICON = { zle: "alert", uwaga: "alert", dobrze: "good", info: "info" };
@@ -1044,24 +1065,127 @@ function payCard(m) {
       const mo = Budzet.month(S, m), was = mo.paid || [];
       mo.paid = e.target.checked ? [...was, c.id] : was.filter(id => id !== c.id); commit(true);
     } }), sum = h("b");
-    return { id: c.id, box, sum, row: h("label", { className: "payrow" }, box, h("span", null, c.name), sum) };
+    const more = moreBtn(c, m);
+    more.setAttribute("data-key", "q" + c.id);
+    more.title = "Zmień kwotę lub usuń";
+    more.setAttribute("aria-label", "Zmień kwotę lub usuń płatność: " + c.name);
+    return { id: c.id, box, sum, row: h("div", { className: "payline", hidden: !Budzet.value(S, c, m) }, h("label", { className: "payrow" }, box, h("span", null, c.name), sum), more) };
   });
   const card = h("details", { className: "card grp pay", open: openGroups.has("pay"), ontoggle: e => { e.target.open ? openGroups.add("pay") : openGroups.delete("pay"); } },
     h("summary", { className: "ghead", "data-key": "pay" }, h("h2", null, "Do zapłaty", count), left), lines.map(x => x.row),
-    h("p", { className: "small soft" }, "Odhacz, gdy zapłacisz. Sumy się nie zmienią, bo budżet już liczy te kwoty."));
+    h("button", { className: "btn", type: "button", "data-key": "payadd", onclick: () => { flush(); paymentForm(m); } }, "+ Dodaj płatność"),
+    h("p", { className: "small soft" }, "Odhacz, gdy zapłacisz. Sumy się nie zmienią, bo budżet już liczy te kwoty. Przycisk ⋯ zmienia kwotę albo usuwa płatność."));
   // Odświeża się razem z kwotami zmienianymi niżej na tym samym ekranie
   bind(() => {
     const p = toPay(m);
-    card.hidden = !p.list.length;
-    count.textContent = "zapłacone " + p.done + " z " + p.list.length;
-    left.textContent = p.left ? zl(p.left) : "✓ 0" + NB + "zł";
+    count.textContent = p.list.length ? "zapłacone " + p.done + " z " + p.list.length : "nie ma jeszcze płatności";
+    left.textContent = p.left || !p.list.length ? zl(p.left) : "✓ 0" + NB + "zł";
     for (const x of lines) {
       const now = p.list.find(y => y.c.id === x.id);
-      x.row.hidden = !now;
-      if (now) { x.box.checked = now.done; x.sum.textContent = zl(now.v); }
+      // Wiersz z 0 zł znika dopiero przy następnym rysowaniu, żeby lista nie uciekła spod palca
+      if (now) { x.row.hidden = false; x.box.checked = now.done; }
+      x.sum.textContent = zl(now ? now.v : 0);
     }
   });
   return card;
+}
+function paymentForm(m) {
+  const name = h("input", { type: "text", maxLength: 60, placeholder: "Np. ubezpieczenie, rata za telefon" }), sum = moneyIn(null);
+  const left = moneyIn(null), leftBox = h("label", { hidden: true }, "Ile zostało razem do spłaty", boxed(left), h("span", { className: "small soft" }, "Dzięki temu raty skończą się same, a dług pojawi się w „Długach”. Nie znasz kwoty? Zostaw puste, wtedy rata będzie co miesiąc, aż ją usuniesz."));
+  const show = () => { leftBox.hidden = kind.value !== "raty" || when.value !== "stale"; };
+  const kind = h("select", { onchange: show }, h("option", { value: "mieszkanie" }, "rachunek lub opłata"), h("option", { value: "raty" }, "rata"));
+  const when = h("select", { onchange: show }, h("option", { value: "raz" }, "tylko " + full(m)), h("option", { value: "stale" }, "co miesiąc, od: " + full(m)));
+  smallForm("Dodaj płatność", [
+    h("label", null, "Nazwa", name), h("label", null, "Kwota", boxed(sum)),
+    h("label", null, "Rodzaj", kind), h("label", null, "Kiedy", when), leftBox,
+    h("p", { className: "small soft" }, "Płatność doliczy się do budżetu i pojawi się też w grupie „Mieszkanie i rachunki” albo „Raty”.")
+  ], "Dodaj", () => {
+    const n = name.value.trim(), v = parse(sum.value);
+    if (!n) return "Wpisz nazwę.";
+    if (!v) return "Wpisz kwotę, np. 120,50.";
+    if (isClosed(m)) return "Ten miesiąc jest już zamknięty.";
+    const always = when.value === "stale", old = sameName(kind.value, n, m), debt = leftBox.hidden || !left.value.trim() ? null : parse(left.value);
+    if (old && Budzet.value(S, old, m)) return "Taka płatność już jest. Jej kwotę zmienisz przyciskiem ⋯.";
+    if (Number.isNaN(debt)) return "Popraw kwotę w polu „Ile zostało razem do spłaty”.";
+    if (debt !== null && debt < v) return "Do spłaty nie może być mniej niż jedna rata.";
+    if (old && always && old.group === "raty") return "Rata o tej nazwie już jest, ale ma teraz 0 zł. Zmień ją w zakładce Długi albo wpisz inną nazwę.";
+    const copy = JSON.stringify(S);
+    if (old) {
+      // Pozycja już była, tylko z kwotą 0 zł: dostaje wpisaną kwotę, a wcześniejsze miesiące się nie zmieniają
+      if (always) {
+        const before = MONTHS.filter(x => x < m && !isClosed(x)).map(x => [x, Budzet.value(S, old, x)]);
+        old.changes = [...old.changes.filter(x => x.from < m), { from: m, amount: v }];
+        if (old.from > m) old.from = m;
+        // „Co miesiąc” znaczy do końca budżetu: bez dawnego końca, przerw i wyzerowanych miesięcy
+        old.to = old.was = old.gone = "";
+        old.off = [];
+        for (const x of MONTHS) if (x >= m && !isClosed(x) && S.months[x] && S.months[x].ov[old.id] === 0) Budzet.setValue(S, old, x, null);
+        for (const [x, was] of before) if (Budzet.value(S, old, x) !== was) Budzet.setValue(S, old, x, was);
+      }
+      if (Budzet.value(S, old, m) !== v) Budzet.setValue(S, old, m, v);
+      const mo = S.months[m];
+      if (mo && mo.paid) mo.paid = mo.paid.filter(id => id !== old.id); // dodana od nowa, więc jeszcze niezapłacona
+    } else {
+      const c = addCategory({ group: kind.value, name: n, amount: v, from: m, to: always ? "" : m, debt });
+      if (debt !== null) Budzet.replan(S, c);
+    }
+    openGroups.add("pay");
+    setTimeout(() => { // po zapisie, żeby „Cofnij” wiedziało, czy coś się jeszcze zmieniło
+      const data = S, stamp = S.saved;
+      toast("Dodano: " + n + ", " + zl(v) + ".", "Cofnij", () => {
+        if (S !== data || S.saved !== stamp) return toast("W międzyczasie coś się zmieniło. Płatność usuniesz przyciskiem ⋯.");
+        S = Budzet.normalize(JSON.parse(copy)); commit(true);
+      });
+    });
+  }, name);
+}
+
+/* ---------- Kolejność okienek ---------- */
+// Zapamiętana w tym urządzeniu razem z wyglądem. Nowe okienka z kolejnych wersji trafiają na swoje domyślne miejsce.
+const BOXES = {
+  start: [["dzis", "Do wydania dziś"], ["rada", "Podpowiedź na teraz"], ["koniec", "Koniec miesiąca"], ["pay", "Do zapłaty"], ["wpisy", "Ostatnie wpisy"], ["tydzien", "Wydatki z 7 dni"], ["cel", "Cel oszczędzania"]],
+  miesiac: [["stan", "Stan na początku miesiąca"], ["pay", "Do zapłaty"], ["przychody", "Przychody"], ["mieszkanie", "Mieszkanie i rachunki"], ["zycie", "Codzienne życie"], ["raty", "Raty"], ["sumy", "Wynik miesiąca"], ["notatki", "Notatki"]],
+  podsumowanie: [["razem", "Razem"], ["wykres", "Przychody i wydatki na wykresie"], ["naj", "Najlepszy i najgorszy miesiąc"], ["in", "Co przynosi najwięcej"], ["out", "Na co wydajesz najwięcej"], ["lista", "Miesiąc po miesiącu"]]
+};
+function boxOrder(v) {
+  const ids = BOXES[v].map(x => x[0]), mine = Wyglad.get("order")[v], list = (Array.isArray(mine) ? mine : []).filter((id, i, a) => ids.includes(id) && a.indexOf(id) === i);
+  ids.forEach((id, i) => { if (!list.includes(id)) list.splice(i ? list.indexOf(ids[i - 1]) + 1 : 0, 0, id); });
+  return list;
+}
+const arrange = (v, parts) => {
+  const list = boxOrder(v).map(id => [id, [parts[id]].flat().filter(Boolean)]).filter(x => x[1].length);
+  onScreen[v] = list.map(x => x[0]);
+  return list.map(x => x[1]);
+};
+const orderLink = v => h("button", { className: "link", type: "button", "data-key": "order", onclick: () => { flush(); orderForm(v); } }, "Zmień kolejność okienek");
+// Dlaczego okienka teraz nie widać i kiedy się pojawi
+const WHY_HIDDEN = {
+  koniec: () => today() < MONTHS[0] ? "pojawi się 1 stycznia 2027" : "pojawi się w miesiącu z budżetem",
+  pay: () => view !== "miesiac" && today() < MONTHS[0] ? "pojawi się 1 stycznia 2027" : "nie ma go w zamkniętym miesiącu",
+  tydzien: () => "pojawi się, gdy dodasz wydatek", cel: () => "pojawi się, gdy dodasz cel", lista: () => "pojawi się po drugim miesiącu z wpisami"
+};
+const onScreen = {}; // które okienka mają teraz co pokazać
+function orderForm(v) {
+  const was = binds; VIEWS[v].draw(); binds = was;
+  const rows = h("div"), name = id => BOXES[v].find(x => x[0] === id)[1];
+  const set = list => { if (!Wyglad.set("order", { ...Wyglad.get("order"), [v]: list })) toast("Nie udało się zapamiętać kolejności."); draw(); };
+  const draw = () => {
+    const list = boxOrder(v);
+    rows.replaceChildren(...list.map((id, i) => {
+      const move = (d, sign, word) => h("button", { className: "btn", type: "button", disabled: i + d < 0 || i + d >= list.length, "aria-label": name(id) + ": " + word, "data-move": id + d, onclick: () => {
+        const l = [...list]; l.splice(i, 1); l.splice(i + d, 0, id); set(l);
+        const b = [id + d, id + -d].map(k => rows.querySelector('[data-move="' + k + '"]')).find(x => x && !x.disabled); if (b) b.focus();
+      } }, sign);
+      return h("div", { className: "ord" }, h("span", null, i + 1 + ". " + name(id), !onScreen[v].includes(id) && h("span", { className: "sub" }, "Teraz niewidoczne, " + (WHY_HIDDEN[id] ? WHY_HIDDEN[id]() : "pojawi się, gdy będą dane") + ".")), move(-1, "↑", "wyżej"), move(1, "↓", "niżej"));
+    }));
+  };
+  draw();
+  const dlg = h("dialog", { className: "dlg", "aria-label": "Kolejność okienek", onclose: () => { dlg.remove(); if (view === v) render(true); } }, h("div", { className: "rules" },
+    h("h2", null, "Kolejność okienek: " + VIEWS[v].name), h("p", { className: "small soft" }, "Strzałkami przesuń okienko wyżej lub niżej. Zapisuje się od razu, w tym urządzeniu."), rows,
+    h("div", { className: "btns" }, h("button", { className: "btn main", type: "button", onclick: () => dlg.close() }, "Gotowe"),
+      h("button", { className: "btn", type: "button", onclick: () => set([]) }, "Przywróć domyślną"))));
+  document.body.append(dlg);
+  openDialog(dlg);
 }
 
 /* ---------- Widok: Start ---------- */
@@ -1138,18 +1262,24 @@ function drawStart() {
     h("section", { className: "card" }, recent.length ? recent.map(e => h("div", { className: "line" }, entryItem(e, true, isIncome(e)),
       h("button", { className: "gear bare", type: "button", title: "Dodaj podobny", "aria-label": "Dodaj podobny wpis: " + (e.note || catOf(e.cat).name), onclick: () => entryForm(null, { amount: e.amount, cat: e.cat, note: e.note }, isIncome(e)) }, viewIcon(DRAW.again))))
       : h("p", { className: "soft" }, "Nie ma jeszcze wpisów. Wydatek albo przychód dodasz przyciskiem „Dodaj” w menu."))];
+  const bills = st.live && !st.closed && toPay(st.m);
+  const boxes = arrange("start", {
+    dzis: hero(st),
+    rada: [section("Podpowiedź na teraz", list.length > 1 ? "Wszystkie (" + list.length + ")" : "Doradca", () => go("doradca")),
+      list.length ? tipCard(list[0]) : h("section", { className: "card" }, "Wszystko w porządku. Nowe podpowiedzi pojawią się, gdy dopiszesz wydatki.")],
+    koniec: st.live && endCard(st, list.some(t => t.id.startsWith("tempo-"))),
+    pay: bills && [section("Do zapłaty", "+ Dodaj płatność", () => paymentForm(st.m)), h("button", { className: "card topay", type: "button", onclick: () => { cur = st.m; openGroups.add("pay"); go("miesiac"); const p = document.querySelector(".pay"); if (p) p.scrollIntoView({ block: "center" }); } },
+      bills.left ? h("span", null, h("b", null, "Zostało w tym miesiącu"), h("span", { className: "small soft" }, "zapłacone " + bills.done + " z " + bills.list.length)) : h("span", null, h("b", null, bills.list.length ? "✓ Rachunki i raty opłacone" : "Nie ma jeszcze płatności")),
+      h("b", null, (bills.left ? zl(bills.left) + " " : "") + "›"))],
+    wpisy: recentCard,
+    tydzien: weekCard(),
+    cel: goal && [section("Cel: " + goal.name, "Oszczędzanie", () => go("oszczedzanie")), h("section", { className: "card" }, zl(Budzet.balance(S, goal)) + " z " + zl(goal.target), h("div", { className: "bar" }, fill))]
+  });
+  const half = Math.ceil(boxes.length / 2); // na szerokim ekranie dwie kolumny: najpierw lewa, potem prawa
   return [
     h("div", { className: "hello" }, h("h1", null, hour < 5 || hour >= 18 ? "Dobry wieczór" : "Dzień dobry"), h("span", { className: "soft" }, WEEK[d.getDay()] + ", " + d.getDate() + " " + OF[d.getMonth()])),
-    h("div", { className: "cols" }, h("div", null, hero(st),
-    section("Podpowiedź na teraz", list.length > 1 ? "Wszystkie (" + list.length + ")" : "Doradca", () => go("doradca")),
-    list.length ? tipCard(list[0]) : h("section", { className: "card" }, "Wszystko w porządku. Nowe podpowiedzi pojawią się, gdy dopiszesz wydatki."),
-    st.live && endCard(st, list.some(t => t.id.startsWith("tempo-"))),
-    st.live && !st.closed && toPay(st.m).list.length > 0 && h("button", { className: "card topay", type: "button", onclick: () => { cur = st.m; openGroups.add("pay"); go("miesiac"); const p = document.querySelector(".pay"); if (p) p.scrollIntoView({ block: "center" }); } },
-      toPay(st.m).left ? h("span", null, h("b", null, "Do zapłaty w tym miesiącu"), h("span", { className: "small soft" }, "zapłacone " + toPay(st.m).done + " z " + toPay(st.m).list.length)) : h("span", null, h("b", null, "✓ Rachunki i raty opłacone")),
-      h("b", null, (toPay(st.m).left ? zl(toPay(st.m).left) + " " : "") + "›"))),
-    h("div", null, recentCard, weekCard(),
-    goal && section("Cel: " + goal.name, "Oszczędzanie", () => go("oszczedzanie")),
-    goal && h("section", { className: "card" }, zl(Budzet.balance(S, goal)) + " z " + zl(goal.target), h("div", { className: "bar" }, fill))))
+    h("div", { className: "cols" }, h("div", null, boxes.slice(0, half).flat()), h("div", null, boxes.slice(half).flat())),
+    orderLink("start")
   ];
 }
 
@@ -1235,6 +1365,8 @@ function drawLook() {
     h("section", { className: "card" }, h("h2", null, "Kolor"), pick("theme", Wyglad.THEMES, true)),
     h("section", { className: "card" }, h("h2", null, "Jasny czy ciemny"), pick("mode", Wyglad.MODES)),
     h("section", { className: "card" }, h("h2", null, "Styl"), h("p", { className: "small soft" }, "Miękki ma zaokrąglone karty z cieniem, a Prosty cienkie ramki."), pick("shape", Wyglad.SHAPES)),
+    h("section", { className: "card" }, h("h2", null, "Kolejność okienek"), h("p", { className: "small soft" }, "Wybierz zakładkę i ustaw, co ma być pierwsze."),
+      h("div", { className: "btns" }, Object.keys(BOXES).map(v => h("button", { className: "btn", type: "button", "data-key": "ord" + v, onclick: () => orderForm(v) }, VIEWS[v].name)))),
     h("p", { className: "small soft" }, "Wygląd zapamiętuje się w tym urządzeniu i nie zmienia Twoich danych.")
   ];
 }
@@ -1292,7 +1424,7 @@ function drawMonth() {
     bind(() => {
       const over = Budzet.isOver(S, c, m);
       r.className = "row" + (over ? " over" : "") + (closed ? " locked" : "");
-      sub.textContent = over ? "zmienione, było " + zl(Budzet.baseValue(S, c, m)) : [c.est && "szacunek", c.hint].filter(Boolean).join(" · ");
+      sub.textContent = over ? "było " + zl(Budzet.baseValue(S, c, m)) : [c.est && "szacunek", c.hint].filter(Boolean).join(" · ");
     });
     return Budzet.tracked(S, c, m) ? trackedRow(c, m, r) : c.group === "przychody" ? incomeRow(c, m, r) : r;
   };
@@ -1323,12 +1455,12 @@ function drawMonth() {
         h("span", null, live("span", "", () => Budzet.hasOpening(S) ? "Na koniec: " : rest(m) ? "Prognoza: " : "Zostaje: "), live("b", "", () => zl(monthEnd(m)), () => monthEnd(m))))),
     !closed && restNote(m),
     closed && h("p", { className: "small soft" }, "Ten miesiąc jest zamknięty, więc kwoty są zablokowane. Żeby coś poprawić, otwórz go ponownie na dole strony."),
-    h("section", { className: "card openc" }, h("div", null, h("b", null, i ? "Stan na początku miesiąca" : "Stan początkowy"),
+    ...arrange("miesiac", { stan: h("section", { className: "card openc" }, h("div", null, h("b", null, i ? "Stan na początku miesiąca" : "Stan początkowy"),
         h("div", { className: "small soft" }, m in S.openings ? "wpisany przez Ciebie" : has && i ? "przeniesiony z poprzedniego miesiąca" : "ile masz pieniędzy na start")),
       h("button", { className: "spent", type: "button", "data-key": "stan", "aria-label": "Zmień stan na początku miesiąca", onclick: () => { flush(); openingForm(m); } }, has ? live("span", "", () => zl(F().start)) : "Wpisz")),
-    !closed && payCard(m),
-    ...GROUPS.map(group),
-    h("section", { className: "card sums" },
+    pay: !closed && payCard(m),
+    ...Object.fromEntries(GROUPS.map(g => [g.id, group(g)])),
+    sumy: h("section", { className: "card sums" },
       line("Przychody", () => row(m).sum.przychody),
       line("Rachunki i życie", () => row(m).life),
       line("Raty", () => row(m).sum.raty),
@@ -1337,13 +1469,14 @@ function drawMonth() {
       part && line(has ? "Wynik miesiąca (prognoza)" : "Prognoza na koniec miesiąca", () => afterRest(m), 1),
       line(has ? "Stan na koniec miesiąca" + (part ? " (prognoza)" : "") : "Narastająco od stycznia 2027", () => has ? F().cum : row(m).cum, 1),
       !part && line("Różnica względem poprzedniego miesiąca", () => row(m).diff, 2)),
-    h("section", { className: "card" },
-      h("h2", null, h("label", { htmlFor: "note" }, "Notatki: co się zmieniło")), h("p"), note),
+    notatki: h("section", { className: "card" },
+      h("h2", null, h("label", { htmlFor: "note" }, "Notatki: co się zmieniło")), h("p"), note) }).flat(),
     closed
-      ? h("button", { className: "btn", onclick: () => { Budzet.reopen(S, m); commit(true); toast("Miesiąc jest otwarty, kwoty się nie zmieniły. Na żółto są te, które różnią się od domyślnych."); } }, "Otwórz miesiąc ponownie")
+      ? h("button", { className: "btn", onclick: () => { Budzet.reopen(S, m); commit(true); toast("Miesiąc jest otwarty, kwoty się nie zmieniły. Mocniejszym kolorem są oznaczone te, które różnią się od domyślnych."); } }, "Otwórz miesiąc ponownie")
       : h("div", null,
           h("button", { className: "btn main", onclick: () => { flush(); closeForm(m); } }, "Zamknij miesiąc"),
-          h("p", { className: "small soft" }, "Zamknij miesiąc, gdy się skończy. Późniejsze zmiany kwot domyślnych już go nie ruszą."))
+          h("p", { className: "small soft" }, "Zamknij miesiąc, gdy się skończy. Późniejsze zmiany kwot domyślnych już go nie ruszą.")),
+    orderLink("miesiac")
   ];
 }
 
@@ -1417,6 +1550,86 @@ function changeText(v, was, c) {
   const x = was.list.find(y => y.c === c), d = Math.round((v - (x ? x.v : 0)) * 100) / 100;
   return !x ? "0 zł " + inMonthText(was.m) : Math.abs(d) < 1 ? "" : round0(Math.abs(d)) + (d > 0 ? " więcej" : " mniej") + " niż " + inMonthText(was.m);
 }
+// Dwa słupki w jednej skali: przychody i wydatki, każdy podzielony kolorami na kategorie
+let mixAll = false, mixSel = null; // wszystkie wydatki czy tylko codzienne; wybrany kolor { side, id }
+const REST = "reszta";
+function mixChart(r, all, month, prev) {
+  const add = list => Math.round(list.reduce((a, x) => a + x.v, 0) * 100) / 100, life = list => list.filter(x => x.c.group === "zycie");
+  // Kategoria dostaje kolor raz i już go nie zmienia (zapamiętany z wyglądem). Przychody zaczynają od zielonego, wydatki od niebieskiego.
+  const build = (side, now, ever) => {
+    const order = [...ever, ...now.filter(x => !ever.some(y => y.c === x.c))].map(x => x.c), keep = order.length > 8 ? order.slice(0, 7) : order;
+    const saved = (Wyglad.get("colors") || {})[side] || {}, slot = {}, used = new Set();
+    for (const c of keep) { const s = saved[c.id]; if (Number.isInteger(s) && s >= 0 && s < 8 && !used.has(s)) { slot[c.id] = s; used.add(s); } }
+    for (const c of keep) if (!(c.id in slot)) { let s = side === "in" ? 5 : 0; while (used.has(s)) s = (s + 1) % 8; slot[c.id] = s; used.add(s); }
+    if (JSON.stringify(slot) !== JSON.stringify(saved)) Wyglad.set("colors", { ...Wyglad.get("colors"), [side]: slot });
+    const turn = c => (slot[c.id] + (side === "in" ? 3 : 0)) % 8; // stała kolejność w słupku: sąsiednie kolory dobrze się odróżniają
+    const parts = now.filter(x => keep.includes(x.c)).sort((a, b) => turn(a.c) - turn(b.c)).map(x => ({ id: x.c.id, name: x.c.name, color: "var(--c" + (slot[x.c.id] + 1) + ")", v: x.v, n: x.n }));
+    const rest = now.filter(x => !keep.includes(x.c));
+    if (rest.length) parts.push({ id: REST, name: "Pozostałe", color: "var(--c0)", v: add(rest), rest });
+    return { side, parts };
+  };
+  const sides = [build("in", r.inc, all.inc), build("out", life(r.out), life(all.out))];
+  // Rachunki i raty jako dwie całości, dzięki temu codzienne kategorie zachowują swoje kolory
+  if (mixAll) sides[1].parts.unshift(...[["mieszkanie", "Mieszkanie i rachunki", "var(--cm)"], ["raty", "Raty", "var(--cr)"]].map(([g, name, color]) => {
+    const rest = r.out.filter(x => x.c.group === g);
+    return rest.length && { id: "g-" + g, name, color, v: add(rest), rest };
+  }).filter(Boolean));
+  for (const s of sides) s.sum = add(s.parts);
+  const top = Math.max(sides[0].sum, sides[1].sum), minus = r.minus.filter(x => x.c.group === "przychody" || x.c.group === "zycie" || mixAll);
+  const outName = mixAll ? "Wszystkie wydatki" : "Codzienne wydatki";
+  const info = h("div", { className: "vinfo", role: "status" }), others = h("p", { className: "small soft" }), marks = [], keys = [];
+  const bars = h("div", { className: "vbars" }, sides.map(s => {
+    const col = h("div", { className: "vcol", "aria-hidden": "true", onclick: e => {
+      // Cienki pasek trudno trafić palcem, więc każdy łapie dotknięcie co najmniej na 24 px wysokości
+      const near = marks.filter(k => k.side === s.side).map(k => { const b = k.el.getBoundingClientRect(), mid = (b.top + b.bottom) / 2, half = Math.max(12, b.height / 2); return { k, b, far: Math.abs(e.clientY - mid), half }; })
+        .filter(x => x.far <= x.half).sort((a, b) => a.far / a.half - b.far / b.half)[0];
+      pick(near ? { side: s.side, id: near.k.id } : null);
+    } });
+    const stack = h("div", { className: "vstack" });
+    stack.style.height = (top ? s.sum / top * 100 : 0) + "%"; col.append(stack);
+    // Największa kategoria stoi na dole, jak fundament
+    for (const p of [...s.parts].reverse()) {
+      const el = h("i", { title: p.name + ": " + zl(p.v) });
+      el.style.flexGrow = p.v; el.style.background = p.color;
+      marks.push({ side: s.side, id: p.id, el }); stack.append(el);
+    }
+    return col;
+  }));
+  const legend = h("div", { className: "vkeys" }, sides.map(s => h("div", null, s.parts.length ? [...s.parts].sort((a, b) => (a.id === REST) - (b.id === REST) || b.v - a.v).map(p => {
+    const dot = h("span", { className: "dot" }); dot.style.background = p.color;
+    const b = h("button", { type: "button", "data-key": "v" + s.side + p.id, onclick: () => pick({ side: s.side, id: p.id }) }, dot, h("span", null, p.name, h("b", null, zl(p.v))));
+    keys.push({ side: s.side, id: p.id, b });
+    return b;
+  }) : h("p", { className: "small soft" }, s.side === "in" ? "Nie ma tu przychodów." : "Nie ma tu wydatków."))));
+  function show() {
+    const s = mixSel && sides.find(x => x.side === mixSel.side), p = s && s.parts.find(x => x.id === mixSel.id);
+    if (!p) mixSel = null;
+    const hit = k => !!p && k.side === mixSel.side && k.id === mixSel.id;
+    bars.classList.toggle("vsel", !!p);
+    marks.forEach(k => k.el.classList.toggle("on", hit(k)));
+    keys.forEach(k => k.b.setAttribute("aria-pressed", String(hit(k))));
+    others.hidden = !p || !p.rest;
+    if (p && p.rest) others.textContent = p.name + ": " + p.rest.map(x => x.c.name + " " + zl(x.v)).join(", ") + ".";
+    if (!p) return info.replaceChildren(h("span", { className: "soft" }, "Dotknij koloru, żeby zobaczyć kategorię i kwotę."));
+    const dot = h("span", { className: "dot" }), per = p.v / s.sum * 100; dot.style.background = p.color;
+    const list = prev && (s.side === "in" ? prev.r.inc : prev.r.out), change = prev && !p.rest ? changeText(p.v, { m: prev.m, list }, catOf(p.id)) : "";
+    info.replaceChildren(dot, h("div", null, p.name, h("b", null, zl(p.v)), h("span", { className: "small soft" }, (per < 1 ? "mniej niż 1" : Math.round(per)) + "% " + (s.side === "in" ? "przychodów" : mixAll ? "wydatków" : "codziennych wydatków") + (p.rest ? " · lista pod wykresem" : "") + (change ? " · " + change : ""))),
+      ...(p.n ? [h("button", { className: "link", type: "button", onclick: () => showEntries(month, p.id, s.side === "in", scrollY) }, "Wpisy ›")] : []));
+  }
+  // Drugie dotknięcie tego samego koloru wraca do całości
+  function pick(x) { mixSel = x && mixSel && x.side === mixSel.side && x.id === mixSel.id ? null : x; show(); }
+  show();
+  return h("section", { className: "card" }, h("h2", null, mixAll ? "Przychody i wszystkie wydatki" : "Przychody i codzienne wydatki"),
+    h("div", { className: "chips pick", role: "group", "aria-label": "Jakie wydatki pokazać" }, [[false, "Codzienne"], [true, "Wszystkie wydatki"]].map(([v, t]) =>
+      h("button", { type: "button", "aria-pressed": String(mixAll === v), "data-key": "mix" + v, onclick: () => { mixAll = v; mixSel = null; render(true); } }, t))),
+    info,
+    h("div", { className: "vhead" }, sides.map(s => h("div", null, h("span", null, s.side === "in" ? "Przychody" : outName), h("b", null, zl(s.sum))))),
+    bars, legend, others,
+    minus.length > 0 && h("p", { className: "small soft" }, "Wykres nie odejmuje: " + minus.map(x => x.c.name + " " + zl(x.v)).join(", ") + ". Karta „" + BOXES.podsumowanie[0][1] + "” już to uwzględnia."),
+    h("p", { className: "small soft" }, "Wysokość słupków pokazuje kwoty." + (mixAll ? "" : " Rachunki i raty zobaczysz po wybraniu „Wszystkie wydatki”.")));
+}
+const sumFold = (key, title, ...kids) => h("details", { className: "card grp", open: openGroups.has(key), ontoggle: e => { if (e.target === e.currentTarget) e.target.open ? openGroups.add(key) : openGroups.delete(key); } },
+  h("summary", { className: "ghead", "data-key": key }, h("h2", null, title)), ...kids);
 function drawSummary() {
   const day = today(), now = day.slice(0, 7), done = Doradca.entered(S, day), isPlan = !done.length;
   // Miesiąc, który dopiero będzie, ma w budżecie cały plan. Można go wybrać osobno, ale nie wchodzi do sum.
@@ -1457,7 +1670,7 @@ function drawSummary() {
         years.length > 1 && years.map(y => h("option", { value: y, selected: y === sumP }, "rok " + y)),
         [...done].reverse().map(m => h("option", { value: m, selected: m === sumP }, full(m)))))),
 
-    h("section", { className: "card" }, h("div", { className: "ghead plain" }, h("h2", null, isPlan ? "Plan: " + full(months[0]) : one ? full(one) : "Razem, miesiące: " + months.length), one && !isPlan && h("span", { className: "badge" + monthState(one)[1] }, monthState(one)[0])),
+    ...arrange("podsumowanie", { razem: h("section", { className: "card" }, h("div", { className: "ghead plain" }, h("h2", null, isPlan ? "Plan: " + full(months[0]) : one ? full(one) : "Razem, miesiące: " + months.length), one && !isPlan && h("span", { className: "badge" + monthState(one)[1] }, monthState(one)[0])),
       h("div", { className: "sums" },
         h("div", null, h("span", null, "Przychody"), h("b", null, zl(r.income))),
         h("div", null, h("span", null, "Wydatki"), h("b", null, zl(r.spend))),
@@ -1468,27 +1681,30 @@ function drawSummary() {
       lack.length > 0 && h("div", { className: "warn" }, "Wygląda na to, że brakuje wydatków: " + lack.map(full).join(", ") + ". Wynik z wpisów może być za wysoki."),
       !isPlan && h("p", { className: "small soft" }, "Rachunki, raty i stałe przychody liczę z kwot w budżecie, a codzienne życie z wpisanych wydatków." + (noSpend.length ? " Bez wydatków, więc według planu: " + noSpend.map(full).join(", ") + "." : "") + (open.length ? " Jeszcze niezakończone, więc kwoty się zmienią: " + open.map(full).join(", ") + "." : ""))),
 
-    h("section", { className: "card" }, h("h2", null, "Co przynosi najwięcej"),
+    wykres: mixChart(r, past.length ? Doradca.report(S, R, past) : r, opt.month, prev && { m: before, r: prev }),
+
+    in: sumFold("sin", "Co przynosi najwięcej",
       r.inc.length ? rankList("in", r.inc, allIn, { ...opt, of: "przychodów", avg: base && avg(base.inc), was: prev && { m: before, list: prev.inc } }) : h("p", { className: "soft" }, "Nie ma tu przychodów.")),
 
-    h("section", { className: "card" }, h("h2", null, "Na co wydajesz najwięcej"),
+    out: sumFold("sout", "Na co wydajesz najwięcej",
       groups.length > 1 && h("div", { className: "chips pick", role: "group", "aria-label": "Które wydatki" },
         [{ id: "", name: "Wszystkie" }, ...groups].map(g => h("button", { type: "button", "aria-pressed": String(sumG === g.id), "data-key": "g" + g.id, onclick: () => { sumG = g.id; render(true); } }, g.id === "mieszkanie" ? "Rachunki" : g.name))),
       sumG && h("p", { className: "small soft" }, "Razem: " + zl(outSum) + ", czyli " + Math.round(allOut ? outSum / allOut * 100 : 0) + "% wszystkich wydatków."),
       out.length ? rankList("out", out, allOut, { ...opt, of: "wydatków", avg: base && avg(base.out), was: prev && { m: before, list: prev.out } }) : h("p", { className: "soft" }, "Nie ma tu wydatków."),
       r.minus.length > 0 && h("p", { className: "small soft" }, "Od sumy odejmuję: " + r.minus.map(x => x.c.name + " " + zl(x.v)).join(", ") + ".")),
 
-    h("div", { className: "sec" }, h("h2", null, fromPlan ? "Najlepszy i najgorszy miesiąc w planie" : "Najlepszy i najgorszy miesiąc")),
+    naj: [h("div", { className: "sec" }, h("h2", null, fromPlan ? "Najlepszy i najgorszy miesiąc w planie" : "Najlepszy i najgorszy miesiąc")),
     best.left === worst.left ? h("section", { className: "card" }, "Wszystkie miesiące wychodzą tak samo: ", h("b", { className: sign(best.left) }, signed(best.left)), ".")
       : h("div", { className: "mini" }, tile("Najlepszy", best), tile("Najgorszy", worst)),
     h("p", { className: "small soft" }, fromPlan ? "Według planu na 12 miesięcy. Gdy zakończą się dwa miesiące z wpisami, porównam prawdziwe wyniki."
-      : "Z ostatniego roku, tylko zakończone miesiące." + (gaps.length ? " Pominięte, bo brakuje w nich wydatków: " + gaps.map(full).join(", ") + "." : "")),
+      : "Z ostatniego roku, tylko zakończone miesiące." + (gaps.length ? " Pominięte, bo brakuje w nich wydatków: " + gaps.map(full).join(", ") + "." : ""))],
 
-    done.length > 1 && h("section", { className: "card" }, h("h2", null, "Miesiąc po miesiącu"), [...done].reverse().map(m => {
+    lista: done.length > 1 && h("section", { className: "card" }, h("h2", null, "Miesiąc po miesiącu"), [...done].reverse().map(m => {
       const x = Doradca.report(S, R, [m]);
       return h("button", { className: "item", type: "button", "data-key": "m" + m, "aria-pressed": String(sumP === m), onclick: () => { sumP = m; render(); const p = document.querySelector('[data-key="okres"]'); if (p) p.focus({ preventScroll: true }); } },
         h("span", { className: "nm" }, full(m) + (isClosed(m) ? "" : m === now ? " (trwa)" : m > now ? " (przed Tobą)" : Doradca.incomplete(S, m, day) ? " (brakuje wpisów)" : ""), h("span", { className: "sub" }, "przychody " + zl(x.income) + " · wydatki " + zl(x.spend) + (whole(m) || Math.abs(guess(m) - x.left) < .005 ? "" : " · prognoza " + signed(guess(m))))), h("b", { className: whole(m) ? sign(x.left) : "" }, signed(x.left)));
-    }))
+    })) }).flat(),
+    orderLink("podsumowanie")
   ];
 }
 
