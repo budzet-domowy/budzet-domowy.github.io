@@ -18,8 +18,8 @@ const Doradca = (() => {
 
   // Obraz miesiąca: ile z planu zostało, ile wypada na dzień i jak miesiąc się skończy
   function state(s, R, day, month) {
-    const real = day.slice(0, 7), before = real < MONTHS[0], after = real > MONTHS[23];
-    const m = month || (before ? MONTHS[0] : after ? MONTHS[23] : real), live = m === real;
+    const real = day.slice(0, 7), before = real < MONTHS[0], after = real > Budzet.LAST;
+    const m = month || (before ? MONTHS[0] : after ? Budzet.LAST : real), live = m === real;
     const row = R.rows[MONTHS.indexOf(m)], started = Budzet.started(s, m);
     const cats = s.categories.filter(c => Budzet.tracked(s, c, m)).map(c => {
       const plan = Budzet.plan(s, c, m), spent = Budzet.spent(s, c, m);
@@ -40,7 +40,7 @@ const Doradca = (() => {
       todaySpent, perDay: share(left), todayLeft: cents(share(left) - todaySpent) };
   }
 
-  // Wynik 24 miesięcy przy założeniu, że w rozpoczętych miesiącach wydasz też resztę planu
+  // Wynik do końca prognozy przy założeniu, że w rozpoczętych miesiącach wydasz też resztę planu
   function forecast(s, R, day) {
     let cum = 0;
     const rows = R.rows.map(r => {
@@ -49,16 +49,19 @@ const Doradca = (() => {
       cum = cents(start + left);
       return { ...r, left, start, cum };
     });
-    const worst = Math.min(...rows.map(r => r.left));
-    return { rows, total: cum, worst, worstMonths: rows.filter(r => r.left === worst).map(r => r.m),
-      negative: rows.filter(r => r.left < 0).length, need: Budzet.needOf(s, rows, cum) };
+    const near = rows.filter(r => r.m <= R.end), worst = Math.min(...near.map(r => r.left)), total = near[near.length - 1].cum;
+    return { rows, end: R.end, total, worst, worstMonths: near.filter(r => r.left === worst).map(r => r.m),
+      negative: near.filter(r => r.left < 0).length, need: Budzet.needOf(s, near, total) };
   }
 
   // Zakończone miesiące z kompletem wydatków, od najnowszego
   const ended = (s, day) => MONTHS.filter(m => m < day.slice(0, 7) && Budzet.started(s, m) && !incomplete(s, m, day)).reverse();
   // Miesiące z własnymi wpisami: zamknięte albo z wydatkiem lub wpłatą (bez wpłat przeniesionych z dawnego planu na przyszłość)
-  const entered = (s, day) => MONTHS.filter(m => isClosed(s, m) || s.expenses.some(e => e.date.startsWith(m)) ||
-    s.incomes.some(e => e.date.startsWith(m) && (m <= day.slice(0, 7) || e.id !== "p-" + e.cat)));
+  const entered = (s, day) => {
+    const has = new Set(s.expenses.map(e => e.date.slice(0, 7)));
+    for (const e of s.incomes) if (e.date.slice(0, 7) <= day.slice(0, 7) || e.id !== "p-" + e.cat) has.add(e.date.slice(0, 7));
+    return MONTHS.filter(m => isClosed(s, m) || has.has(m));
+  };
   // Miesiąc, którego wynik już się nie zmieni przez brak wpisów
   const complete = (s, m, day) => isClosed(s, m) || (m < day.slice(0, 7) && Budzet.started(s, m) && !incomplete(s, m, day));
   // Sumy z wybranych miesięcy i kategorie od największej kwoty. Te same kwoty co w Tabeli.
@@ -133,13 +136,13 @@ const Doradca = (() => {
     if (Budzet.hasOpening(s)) {
       const i = MONTHS.indexOf(m), rows = forecast(s, R, day).rows;
       end = cents(rows[i].cum - over);
-      for (let j = i; j < rows.length && !(j > i && rows[j].m in s.openings); j++) {
+      for (let j = i; j < rows.length && rows[j].m <= R.end && !(j > i && rows[j].m in s.openings); j++) {
         if (!dry && cents(rows[j].cum - over) < 0) dry = rows[j].m;
         if (!dryNow && rows[j].cum < 0) dryNow = rows[j].m;
       }
     }
     const short = end === null ? after < 0 : end < 0;
-    const later = R.rows.find(r => r.m > m && !r.closed && state(s, R, day, r.m).expected >= price);
+    const later = R.rows.find(r => r.m > m && r.m <= R.end && !r.closed && state(s, R, day, r.m).expected >= price);
     // Skąd można przesunąć brakującą kwotę
     const need = x ? (over ? 0 : catOver) : price;
     const from = need ? st.cats.filter(y => y !== x && y.left >= need && !KEEP.test(y.c.name)).sort((a, b) => b.left - a.left)[0] : null;

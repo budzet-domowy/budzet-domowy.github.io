@@ -1,9 +1,26 @@
 "use strict";
 // Dane i obliczenia (bez wyglądu). Kwoty prywatne NIE są zapisane w tym pliku.
 const Budzet = (() => {
-  const VERSION = 4; // wersja zapisu danych
-  const MONTHS = [];
-  for (const y of [2027, 2028]) for (let m = 1; m <= 12; m++) MONTHS.push(y + "-" + String(m).padStart(2, "0"));
+  const VERSION = 5; // wersja zapisu danych
+  // Daty bez limitu: sto lat od startu budżetu, więc mieści się każdy kredyt
+  const MONTHS = [], YEARS = [];
+  for (let y = 2027; y < 2127; y++) { YEARS.push(String(y)); for (let m = 1; m <= 12; m++) MONTHS.push(y + "-" + String(m).padStart(2, "0")); }
+  const LAST = MONTHS[MONTHS.length - 1], KNOWN = new Map(MONTHS.map((m, i) => [m, i]));
+  // Prognozy („wynik na koniec…”) sięgają końca przyszłego roku, ale nie krócej niż do grudnia 2028
+  const planEnd = () => Math.max(2028, new Date().getFullYear() + 1) + "-12";
+  // Dalsze miesiące liczą się dopiero, gdy ktoś je otworzy. true: trzeba policzyć od nowa.
+  let far = "";
+  function reach(m) { if (!KNOWN.has(m) || m <= far) return false; far = m.slice(0, 4) + "-12"; return true; }
+  // Ostatni liczony miesiąc: prognoza, otwarte miesiące i wszystko, co już wpisano
+  function lastRow(s) {
+    let a = planEnd();
+    const see = m => { if (m > a && KNOWN.has(m)) a = m; };
+    see(far);
+    for (const m in s.months) see(m);
+    for (const m in s.openings) see(m);
+    for (const l of [s.expenses, s.incomes, s.moves]) for (const e of l) if (e.date > a) see(e.date.slice(0, 7));
+    return KNOWN.get(a.slice(0, 4) + "-12");
+  }
   const GROUPS = [
     { id: "przychody", name: "Przychody" },
     { id: "mieszkanie", name: "Mieszkanie i rachunki" },
@@ -98,7 +115,7 @@ const Budzet = (() => {
   // Ile miesięcznie brakuje do zera. Liczą się tylko miesiące po ostatnim wpisanym stanie.
   function needOf(s, rows, cum) {
     const last = Object.keys(s.openings).sort().pop() || "";
-    const open = rows.filter(r => !r.closed && r.m >= last).length;
+    const open = rows.filter(r => !r.closed && r.m >= last && r.m <= planEnd()).length;
     return cum < 0 && open ? Math.ceil(-cum / open) : 0;
   }
   function putExpense(s, e) {
@@ -121,7 +138,7 @@ const Budzet = (() => {
   // Wynik budżetu, gdyby wprowadzić zaznaczone pomysły. Niczego nie zmienia w danych.
   function simulate(s, rows) {
     let cum = 0, negative = 0;
-    for (const r of rows) {
+    for (const r of rows.filter(r => r.m <= planEnd())) {
       const extra = r.closed ? 0 : s.ideas.reduce((a, x) => x.on && (x.once ? r.m === x.from : r.m >= x.from) ? a + x.amount : a, 0);
       const left = round(r.left + extra);
       cum = round(openAt(s, r.m, cum) + left);
@@ -152,9 +169,9 @@ const Budzet = (() => {
   }
 
   function calc(s) {
-    const rows = [];
-    let cum = 0;
-    for (const m of MONTHS) {
+    const rows = [], end = planEnd();
+    let cum = 0, total = 0;
+    for (const m of MONTHS.slice(0, lastRow(s) + 1)) {
       const sum = { przychody: 0, mieszkanie: 0, zycie: 0, raty: 0 };
       for (const c of s.categories) sum[c.group] += (c.minus ? -1 : 1) * value(s, c, m);
       for (const g in sum) sum[g] = round(sum[g]);
@@ -163,15 +180,16 @@ const Budzet = (() => {
       const left = round(sum.przychody - life - sum.raty - put);
       const start = openAt(s, m, cum);
       cum = round(start + left);
+      if (m <= end) total = cum;
       const prev = rows[rows.length - 1];
       rows.push({ m, sum, life, saved: put, left, start, cum, diff: prev ? round(left - prev.left) : null, closed: !!(s.months[m] && s.months[m].closed) });
     }
-    const worst = Math.min(...rows.map(r => r.left));
-    const open = rows.filter(r => !r.closed).length;
+    const near = rows.filter(r => r.m <= end), worst = Math.min(...near.map(r => r.left));
+    const open = near.filter(r => !r.closed).length;
     return {
-      rows, total: cum, worst, worstMonths: rows.filter(r => r.left === worst).map(r => r.m),
-      negative: rows.filter(r => r.left < 0).length, open,
-      need: needOf(s, rows, cum)
+      rows, end, total, worst, worstMonths: near.filter(r => r.left === worst).map(r => r.m),
+      negative: near.filter(r => r.left < 0).length, open,
+      need: needOf(s, near, total)
     };
   }
 
@@ -183,6 +201,7 @@ const Budzet = (() => {
       if (byPlan && !c.to) continue;
       let paid = 0, planned = 0;
       for (const m of MONTHS) {
+        if (c.to && m > c.to && !s.months[m]) continue;
         const v = value(s, c, m);
         if (s.months[m] && s.months[m].closed) paid += v; else planned += v;
       }
@@ -245,7 +264,7 @@ const Budzet = (() => {
     if (!d || d.app !== "budzet-domowy" || !Array.isArray(d.categories)) throw new Error("To nie jest kopia z tej aplikacji.");
     if (d.v > VERSION) throw new Error("Te dane pochodzą z nowszej wersji aplikacji. Zamknij ją i otwórz ponownie, żeby się zaktualizowała.");
     const num = v => typeof v === "number" && isFinite(v) && v >= 0;
-    const mon = v => MONTHS.includes(v) ? v : "";
+    const mon = v => KNOWN.has(v) ? v : "";
     const ids = new Set();
     const categories = d.categories.map(c => {
       if (!c || typeof c.id !== "string" || !/^[a-z0-9-]+$/i.test(c.id) || ids.has(c.id) ||
@@ -318,7 +337,15 @@ const Budzet = (() => {
       { name: e.name, amount: e.amount, from: e.from, once: !!e.once, on: !!e.on });
     const hidden = {}; // ukryte podpowiedzi: id i dzień, do którego mają być ukryte
     for (const k in d.hidden || {}) if (isDate(d.hidden[k])) hidden[k] = d.hidden[k];
-    return { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, incomes, openings, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    const out = { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, incomes, openings, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    // Do wersji 4 budżet kończył się w grudniu 2028. Raty, które się w nim nie mieściły, dostają prawdziwy koniec; kwoty do 2028 zostają.
+    if (!(d.v >= 5)) for (const c of categories) {
+      if (c.was === "2028-12") c.was = LAST;
+      if (c.group !== "raty" || c.minus || c.debt === null || c.to || c.was) continue;
+      const x = debts(out).find(x => x.c === c), near = MONTHS.slice(0, 24).filter(m => !(months[m] && months[m].closed)).reduce((a, m) => a + value(out, c, m), 0);
+      if (x && x.left && near <= x.left + .004) replan(out, c, true);
+    }
+    return out;
   }
 
   // Pusty szablon dla urządzenia bez Twoich danych
@@ -331,5 +358,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
+  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
 })();
