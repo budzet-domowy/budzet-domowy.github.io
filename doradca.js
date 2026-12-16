@@ -226,7 +226,7 @@ const Doradca = (() => {
       add("trudny-" + soon.m, "uwaga", f.full(soon.m) + " będzie trudniejszy", "Zabraknie ok. " + zl0(-soon.left) + (up && up.diff > 0 ? ". Główny powód: „" + up.c.name + "” (" + zl0(up.diff) + (up.c.group === "przychody" ? " mniej" : " więcej") + " niż teraz)" : "") + ". " + (st.expected > 0 ? "Jeśli możesz, odłóż coś już dziś." : "Sprawdź już teraz, które płatności da się przesunąć albo zmniejszyć."), { month: soon.m, label: "Zobacz miesiąc" });
     }
     const ends = Budzet.debts(s).filter(x => x.left && x.rate && x.c.to && x.c.from !== x.c.to && x.c.to >= m && MONTHS.indexOf(x.c.to) - i <= 5).sort((a, b) => a.c.to < b.c.to ? -1 : 1)[0];
-    if (ends) {
+    if (ends && !st.after) {
       const next = F[MONTHS.indexOf(ends.c.to) + 1], minus = next && next.left < 0;
       add("rata-" + ends.c.id + ends.c.to, "dobrze", "Koniec raty: " + ends.c.name, "Ostatnia rata: " + f.full(ends.c.to) + ". " + (minus
         ? "Potem miesięczny minus będzie mniejszy o " + zl(ends.rate) + ". W następnym miesiącu (" + f.full(next.m) + ") plan to minus " + zl(-next.left) + "."
@@ -237,7 +237,7 @@ const Doradca = (() => {
     if (!Budzet.hasOpening(s) && (st.before || MONTHS.indexOf(m) < 2)) add("stan-poczatkowy", "info", "Wpisz stan początkowy", "Podaj, ile pieniędzy masz na start. Wtedy zobaczysz, ile zostanie Ci na koniec każdego miesiąca.", { opening: st.before ? MONTHS[0] : m, label: "Wpisz stan" });
     const est = s.categories.filter(c => c.est && c.amount);
     // Przed startem to najważniejsze przygotowanie, dlatego trafia na początek
-    if (est.length && (st.before || d <= 5)) (st.before ? t => out.unshift(t) : t => out.push(t))(((id, level, title, text, action) => ({ id, level, title, text, action }))("szacunki-" + m, st.before ? "uwaga" : "info", "Sprawdź szacunki (" + est.length + ")", "Te kwoty są zgadywane: " + est.slice(0, 4).map(c => c.name).join(", ") + (est.length > 4 ? " i inne" : "") + ". Zajrzyj do ostatnich rachunków i wpisz prawdziwe.", { go: "domyslne", label: "Popraw kwoty" }));
+    if (est.length && !st.after && (st.before || d <= 5)) (st.before ? t => out.unshift(t) : t => out.push(t))(((id, level, title, text, action) => ({ id, level, title, text, action }))("szacunki-" + m, st.before ? "uwaga" : "info", "Sprawdź szacunki (" + est.length + ")", "Te kwoty są zgadywane: " + est.slice(0, 4).map(c => c.name).join(", ") + (est.length > 4 ? " i inne" : "") + ". Zajrzyj do ostatnich rachunków i wpisz prawdziwe.", { go: "domyslne", label: "Popraw kwoty" }));
 
     const changed = s.saved ? new Date(s.saved) : null, since = s.lastBackup ? dayNo(day) - dayNo(s.lastBackup) : null;
     if (since === null ? s.expenses.length >= 3 : since >= 7 && changed && changed.getTime() > Date.parse(s.lastBackup + "T23:59:59"))
