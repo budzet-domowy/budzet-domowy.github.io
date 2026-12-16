@@ -12,10 +12,10 @@ const Budzet = (() => {
   let far = "";
   function reach(m) { if (!KNOWN.has(m) || m <= far) return false; far = m.slice(0, 4) + "-12"; return true; }
   // Ostatni liczony miesiąc: prognoza, otwarte miesiące i wszystko, co już wpisano
-  function lastRow(s) {
+  function lastRow(s, to) {
     let a = planEnd();
     const see = m => { if (m > a && KNOWN.has(m)) a = m; };
-    see(far);
+    see(to === undefined ? far : to);
     for (const m in s.months) see(m);
     for (const m in s.openings) see(m);
     for (const l of [s.expenses, s.incomes, s.moves]) for (const e of l) if (e.date > a) see(e.date.slice(0, 7));
@@ -168,10 +168,11 @@ const Budzet = (() => {
     for (const [c, p, v] of was) setValue(s, c, m, fromExpenses(s, c, m) || fromIncomes(s, c, m) ? p : v);
   }
 
-  function calc(s) {
+  // to: tabela do pliku ma stały zakres, niezależny od tego, które lata ktoś wcześniej oglądał
+  function calc(s, to) {
     const rows = [], end = planEnd();
     let cum = 0, total = 0;
-    for (const m of MONTHS.slice(0, lastRow(s) + 1)) {
+    for (const m of MONTHS.slice(0, lastRow(s, to) + 1)) {
       const sum = { przychody: 0, mieszkanie: 0, zycie: 0, raty: 0 };
       for (const c of s.categories) sum[c.group] += (c.minus ? -1 : 1) * value(s, c, m);
       for (const g in sum) sum[g] = round(sum[g]);
@@ -225,7 +226,8 @@ const Budzet = (() => {
     if (d.byPlan) c.debt = d.start;
     if (!keep) c.changes = [];
     else c.changes = c.changes.filter(x => !x.last); // dawne wyrównanie ostatniej raty liczy się od nowa
-    c.was = "";
+    c.was = c.end = ""; // od teraz koniec policzony, nie wpisany z umowy
+    c.before = null;
     let rem = d.left;
     const clear = end => { if (exact) for (const m of months) if (m > end && isOver(s, c, m)) delete s.months[m].ov[c.id]; };
     if (!rem) {
@@ -258,6 +260,24 @@ const Budzet = (() => {
     return !isNaN(x) && x.toISOString().slice(0, 10) === t;
   };
 
+  // Dług wpisany jako 0 zł: raty znikają, ale ich zasady zostają zapamiętane na wypadek pomyłki
+  const RATES = ["amount", "changes", "from", "to", "end"];
+  function payOff(s, c) {
+    const before = c.before || Object.fromEntries(RATES.map(k => [k, c[k]]));
+    replan(s, c, true, true);
+    c.before = before;
+  }
+  // Nowa kwota długu albo raty: koniec wpisany z umowy zostaje, policzony liczy się od nowa
+  function refit(s, c) {
+    const d = debts(s).find(x => x.c === c), own = () => c.changes.some(x => !x.last);
+    if (!d || !d.left || c.was) return;
+    const back = !!c.before;
+    if (back) { Object.assign(c, c.before); c.before = null; }
+    const open = MONTHS.find(m => !(s.months[m] && s.months[m].closed));
+    if (c.end && c.end >= open) { c.to = c.end; c.changes = c.changes.filter(x => !x.last); return; }
+    if (back || !own() || !debts(s).find(x => x.c === c).planned) replan(s, c, own());
+  }
+
   // Sprawdza i porządkuje dane z pliku lub pamięci; błędny plik zgłasza wyjątkiem.
   // Starsze dane (bez wydatków albo bez oszczędności) uzupełnia do bieżącej wersji.
   function normalize(d) {
@@ -266,13 +286,14 @@ const Budzet = (() => {
     const num = v => typeof v === "number" && isFinite(v) && v >= 0;
     const mon = v => KNOWN.has(v) ? v : "";
     const ids = new Set();
+    const list0 = x => (Array.isArray(x) ? x : []).filter(x => x && mon(x.from) && num(x.amount))
+      .map(x => ({ from: x.from, amount: x.amount, last: x.last })).sort((a, b) => a.from < b.from ? -1 : 1);
     const categories = d.categories.map(c => {
       if (!c || typeof c.id !== "string" || !/^[a-z0-9-]+$/i.test(c.id) || ids.has(c.id) ||
           !GROUPS.some(g => g.id === c.group) || typeof c.name !== "string" || !num(c.amount))
         throw new Error("Plik jest uszkodzony (błędna kategoria).");
       ids.add(c.id);
-      const changes = (Array.isArray(c.changes) ? c.changes : []).filter(x => x && mon(x.from) && num(x.amount))
-        .map(x => ({ from: x.from, amount: x.amount, last: x.last })).sort((a, b) => a.from < b.from ? -1 : 1);
+      const changes = list0(c.changes), b = c.before;
       // Dane sprzed wersji 14 nie mają znacznika: wyrównanie to niższa kwota dokładnie w ostatnim miesiącu raty
       changes.forEach((x, i) => {
         if (typeof x.last !== "boolean") x.last = c.group === "raty" && num(c.debt) && x.from === (mon(c.was) || mon(c.to)) && x.amount < (i ? changes[i - 1].amount : c.amount);
@@ -280,6 +301,8 @@ const Budzet = (() => {
       return {
         id: c.id, group: c.group, name: c.name, amount: c.amount, gone: mon(c.gone), was: mon(c.was), est: !!c.est, minus: !!c.minus,
         hint: typeof c.hint === "string" ? c.hint : "", from: mon(c.from), to: mon(c.to),
+        end: mon(c.end), // ostatnia rata wpisana przez użytkowniczkę, np. z umowy; "" = policzona
+        before: b && num(b.amount) ? { amount: b.amount, changes: list0(b.changes).map(x => ({ ...x, last: !!x.last })), from: mon(b.from), to: mon(b.to), end: mon(b.end) } : null,
         off: (Array.isArray(c.off) ? c.off : []).filter(x => Number.isInteger(x) && x >= 1 && x <= 12),
         changes, debt: num(c.debt) ? c.debt : null, day: Number.isInteger(c.day) && c.day >= 1 && c.day <= 31 ? c.day : 0,
         track: typeof c.track === "boolean" ? c.track && c.group === "zycie" : defaultTrack(c)
@@ -341,8 +364,11 @@ const Budzet = (() => {
     // Do wersji 4 budżet kończył się w grudniu 2028. Raty, które się w nim nie mieściły, dostają prawdziwy koniec; kwoty do 2028 zostają.
     if (!(d.v >= 5)) for (const c of categories) {
       if (c.was === "2028-12") c.was = LAST;
-      if (c.group !== "raty" || c.minus || c.debt === null || c.to || c.was) continue;
-      const x = debts(out).find(x => x.c === c), near = MONTHS.slice(0, 24).filter(m => !(months[m] && months[m].closed)).reduce((a, m) => a + value(out, c, m), 0);
+      if (c.group !== "raty" || c.minus || c.debt === null || c.was) continue;
+      const x = debts(out).find(x => x.c === c);
+      // Koniec dalej, niż wychodzi z długu, albo bez raty: ktoś go wpisał, więc zostaje
+      if (c.to) { if (x && x.left && (x.planned > x.left + .004 || !x.planned) && !c.changes.some(y => y.last)) c.end = c.to; continue; }
+      const near = MONTHS.slice(0, 24).filter(m => !(months[m] && months[m].closed)).reduce((a, m) => a + value(out, c, m), 0);
       if (x && x.left && near <= x.left + .004) replan(out, c, true);
     }
     return out;
@@ -358,5 +384,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, normalize, template };
+  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, payOff, refit, normalize, template };
 })();

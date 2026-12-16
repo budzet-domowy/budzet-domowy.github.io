@@ -316,7 +316,7 @@ const undoBtn = (c, m, tab) => h("button", {
 /* ---------- Dodawanie pozycji ---------- */
 function addCategory(props) {
   const id = "wlasna-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, day: 0, track: props.group === "zycie", ...props };
+  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, day: 0, end: "", before: null, track: props.group === "zycie", ...props };
   // „Mniej na ratach…” ma zostać na końcu swojej grupy
   const i = S.categories.findIndex(x => x.group === c.group && x.minus);
   S.categories.splice(i < 0 ? S.categories.length : i, 0, c);
@@ -378,7 +378,7 @@ function addEntry(g, m) {
 /* ---------- Wydatki bieżące ---------- */
 const isoDay = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 const today = () => isoDay(new Date());
-const okDate = t => Budzet.isDate(t) && t >= "2020" && t < "2036";
+const okDate = t => Budzet.isDate(t) && t >= "2020" && t.slice(0, 7) <= LAST;
 const catOf = id => S.categories.find(c => c.id === id);
 const inPlan = m => MONTHS.includes(m);
 const byNewest = (a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.slice(2) < b.id.slice(2) ? 1 : -1; // w id jest czas dodania
@@ -456,7 +456,7 @@ function entryForm(edit, like, income) {
     e.preventDefault();
     const v = parse(amount.value), m = date.value.slice(0, 7);
     if (!v) { say("Wpisz kwotę większą niż 0, np. 49,90.", true); return amount.focus(); }
-    if (!okDate(date.value)) { say("Wybierz datę z lat 2020–2035.", true); return date.focus(); }
+    if (!okDate(date.value)) { say("Wybierz datę z roku 2020 lub późniejszą.", true); return date.focus(); }
     if (cat.value && cat.value !== NEW && !catOf(cat.value)) { // usunięta w międzyczasie, np. w drugiej karcie
       for (const b of [...chips.children]) if (b.value === cat.value) b.remove();
       cat.value = "";
@@ -662,7 +662,11 @@ function bringBack(c) {
   c.to = c.was >= m ? (c.was === LAST ? "" : c.was) : once ? m : "";
   c.was = c.gone = "";
   for (const x of MONTHS) if (x > end && x < m && !isClosed(x) && !Budzet.isOver(S, c, x)) Budzet.setValue(S, c, x, 0);
-  if (c.group === "raty" && c.debt !== null) { c.changes = c.changes.filter(x => !x.last); Budzet.replan(S, c, true); } // raty tylko do spłaty długu
+  if (c.group === "raty" && c.debt !== null) {
+    c.changes = c.changes.filter(x => !x.last);
+    if (c.end >= m) c.to = c.end; // koniec z umowy zostaje
+    else Budzet.replan(S, c, true); // raty tylko do spłaty długu
+  }
   commit(true);
   const data = S, stamp = S.saved;
   toast("Przywrócono: " + c.name + ". " + (once ? "Tylko miesiąc: " + full(m) : "Od: " + full(m) + (c.to ? ", do: " + full(c.to) : ", bez daty końca")) + ".", "Cofnij", () => {
@@ -894,7 +898,7 @@ function moveForm(g, out, edit) {
   ], "Zapisz", () => {
     const v = parse(amount.value);
     if (!v) return "Wpisz kwotę większą niż 0, np. 100.";
-    if (!okDate(date.value)) return "Wybierz datę z lat 2020–2035.";
+    if (!okDate(date.value)) return "Wybierz datę z roku 2020 lub późniejszą.";
     const closed = [date.value.slice(0, 7), edit && edit.date.slice(0, 7)].find(x => x && isClosed(x));
     if (closed) return "Miesiąc " + full(closed) + " jest zamknięty. Otwórz go ponownie w zakładce Miesiąc.";
     const x = { id: edit ? edit.id : newId("w"), goal: g.id, date: date.value, amount: out ? -v : v, note: note.value.trim() };
@@ -1141,7 +1145,8 @@ function paymentForm(m) {
         old.changes = [...steps, { from: m, amount: v }].map(x => ({ ...x, last: false })).filter((x, i, a) => x.amount !== (i ? a[i - 1].amount : old.amount));
         if (old.from > m) old.from = m;
         // „Co miesiąc” znaczy do końca budżetu: bez dawnego końca, przerw i wyzerowanych miesięcy
-        old.to = old.was = old.gone = "";
+        old.to = old.was = old.gone = old.end = "";
+        old.before = null;
         old.off = [];
         for (const x of MONTHS) if (x >= m && !isClosed(x) && S.months[x] && S.months[x].ov[old.id] === 0) Budzet.setValue(S, old, x, null);
 
@@ -1771,21 +1776,18 @@ function drawDebts() {
       bind(() => { const d = D(); fill.style.width = (d.start ? Math.min(100, d.paid / d.start * 100) : 0) + "%"; });
       const open = openedDebts.has(c.id);
       const rules = open && h("div", null, drawRules(c, true));
-      // Własnych zmian raty (innych niż wyrównanie na końcu) nie kasujemy nigdy
-      const custom = it => it.changes.some(x => !x.last);
       // Kredyt z odsetkami: raty do wpisanego końca dają więcej niż kwota do spłaty, więc koniec zostaje taki, jak w banku
-      const credit = d => !!d.c.to && !d.c.was && !d.byPlan && d.left > 0 && d.planned > d.left + .004;
+      const credit = d => !!d.c.end && d.c.end === d.c.to && !d.c.was && !d.byPlan && d.planned > d.left + .004;
       const fresh = () => Budzet.debts(S).find(x => x.c.id === c.id); // po id, bo druga karta mogła wczytać dane od nowa
       // Usunięte raty (c.was) wracają tylko przez „Przywróć” albo „Przelicz raty”
-      // Dług wpisany po pomyłkowym 0 zł: raty wracają razem z własnymi zmianami
-      const again = (it, stay) => {
-        const d = fresh();
-        if (!stay && !it.was && (!custom(it) || (d.left && !d.planned))) Budzet.replan(S, it, custom(it));
+      const again = it => {
+        Budzet.refit(S, it);
         if (it === c) rules.replaceChildren(drawRules(c, true));
       };
       const warn = h("div", { className: "warn" }, live("span", "", () => {
         const d = D();
-        return !c.to && d.planned > d.left ? "Raty nie mają w planie końca. Przelicz je, a policzę ostatnią ratę."
+        return credit(d) && !d.left ? "Zapłacone raty pokryły już wpisany dług, ale w planie są dalsze. Sprawdź w banku, ile zostało, i wpisz to w „Popraw”. Jeśli wszystko jest spłacone, przelicz raty, a dalsze znikną."
+          : !c.to && d.planned > d.left ? "Raty nie mają w planie końca. Przelicz je, a policzę ostatnią ratę."
           : credit(d) ? "Raty do wybranego końca dają razem " + zl(d.planned) + ", czyli o " + zl(Math.round((d.planned - d.left) * 100) / 100) + " więcej, niż zostało do spłaty. Przy kredycie z odsetkami to normalne. Jeśli to pomyłka, przelicz raty, a koniec wypadnie wcześniej."
           : "Raty w budżecie dają razem " + zl(d.planned) + ", a do spłaty zostało " + zl(d.left) + "."; }),
         h("button", { className: "btn", type: "button", onclick: () => recount(c, true) }, "Przelicz raty"));
@@ -1796,7 +1798,7 @@ function drawDebts() {
         live("div", "small soft", () => { const d = D(); return (d.left && !d.rate ? "Wpisz ratę w „Popraw”" : "Rata: " + zl(d.rate)) + " · spłacono " + zl(d.paid) + " z " + zl(d.start); }),
         live("div", "small soft", () => {
           const d = D();
-          if (!d.left) return "Spłacone";
+          if (!d.left) return credit(d) ? "ostatnia rata w planie: " + full(c.to) : "Spłacone";
           return [d.rate && credit(d) ? "Liczba rat do końca: " + MONTHS.filter(m => m <= c.to && !isClosed(m) && Budzet.value(S, c, m) > 0).length : d.rate && !d.byPlan && "Liczba rat do końca, bez odsetek: około " + Math.ceil(d.left / d.rate),
             c.to && d.rate && "ostatnia rata w planie: " + full(c.to), d.byPlan && "kwota to suma zaplanowanych rat"].filter(Boolean).join(" · ");
         }),
@@ -1810,10 +1812,10 @@ function drawDebts() {
               moneyBox({ label: "Zostało do spłaty: " + c.name, get: () => D().left, set: v => {
                 const d = fresh();
                 if (!d) return;
-                const copy = JSON.stringify(S), stay = credit(d);
+                const copy = JSON.stringify(S);
                 d.c.debt = Math.round((v + d.paid) * 100) / 100;
-                if (!v) Budzet.replan(S, d.c, true, true); // spłacone: znikają wszystkie dalsze raty, także wpisane ręcznie
-                again(d.c, stay);
+                if (!v) Budzet.payOff(S, d.c); // spłacone: znikają wszystkie dalsze raty, także wpisane ręcznie
+                again(d.c);
                 // 0 zł kończy raty, więc pomyłkę można od razu cofnąć razem z ratą
                 if (!v) setTimeout(() => {
                   const data = S, stamp = S.saved;
@@ -1827,9 +1829,9 @@ function drawDebts() {
               moneyBox({ label: "Rata: " + c.name, get: () => (amountNow(c) || c).amount, set: v => {
                 const d = fresh(), it = d && d.c;
                 if (!d) return;
-                const stay = credit(d);
-                if (d.byPlan) it.debt = d.start; // dług zostaje ten sam, zmienia się tylko liczba rat
-                (amountNow(it) || it).amount = v; again(it, stay);
+                if (d.byPlan) { it.debt = d.start; it.end = ""; } // dług zostaje ten sam, zmienia się tylko liczba rat
+                const b = it.before || it;
+                (amountNow(b) || b).amount = v; again(it);
               } })))),
           h("p", { className: "small soft" }, "Wpisz kwotę z banku. Ostatnia rata policzy się sama, a przy kredycie z odsetkami zostaje data wpisana w „Do (włącznie)”. Kolejne raty odejmą się od długu, gdy zamkniesz następne miesiące."),
           rules));
@@ -1855,7 +1857,7 @@ function addDebt(close) {
       if (!n) return toast("Najpierw wpisz nazwę.");
       if (!d.debt) return toast("Wpisz, ile zostało do spłaty.");
       if (to && to < from) return toast("Ostatnia rata nie może być przed pierwszą.");
-      const c = addCategory({ group: "raty", name: n, amount: d.rate || 0, debt: d.debt, from, to });
+      const c = addCategory({ group: "raty", name: n, amount: d.rate || 0, debt: d.debt, from, to, end: to });
       if (!to) Budzet.replan(S, c);
       commit(true);
       toast("Dodano: " + n + (d.rate ? ". Rata jest już w budżecie." : ". Ratę możesz dopisać później."));
@@ -1904,11 +1906,12 @@ function drawRules(c, inDebts) {
       h("label", null, "Od miesiąca", monthSelect(c.from, "od początku", "Od miesiąca", v => {
         const x = v && c.to ? fitYear(v, a => a <= c.to, -1) : v;
         if (x !== v) toast(x ? "Początek nie może być po końcu, więc ustawiłam rok " + x.slice(0, 4) + ". Na późniejszą datę najpierw zmień „Do”." : "Początek nie może być po końcu. Najpierw zmień „Do”.");
-        if (x || !v) { c.from = x; c.was = ""; } redo(); })),
+        if (x || !v) { c.from = x; c.was = ""; c.before = null; } redo(); })),
       h("label", null, "Do (włącznie)", monthSelect(c.to, "do końca", "Do miesiąca", v => {
         const x = v && c.from ? fitYear(v, a => a >= c.from, 1) : v;
         if (x !== v) toast("Koniec nie może być przed początkiem, więc ustawiłam rok " + x.slice(0, 4) + ".");
-        c.to = x; c.was = ""; redo(); }, () => c.from > startMonth() ? c.from : startMonth()))),
+        if (x !== c.to) c.changes = c.changes.filter(y => !y.last); // wyrównanie pasowało tylko do dawnej ostatniej raty
+        c.to = c.end = x; c.was = ""; c.before = null; redo(); }, () => c.from > startMonth() ? c.from : startMonth()))),
     h("div", { className: "field" }, "Miesiące wyłączone (co roku 0 zł)",
       h("div", { className: "chips" }, SHORT.map((n, k) => h("button", { type: "button", "aria-pressed": String(c.off.includes(k + 1)), "aria-label": FULL[k],
         onclick: () => { c.off = c.off.includes(k + 1) ? c.off.filter(x => x !== k + 1) : [...c.off, k + 1].sort((a, b) => a - b); redo(); } }, n)))),
@@ -1922,9 +1925,10 @@ function drawRules(c, inDebts) {
         moneyBox({ label: "Nowa kwota od " + full(ch.from), get: () => ch.amount, set: v => { ch.amount = v; ch.last = false; } }),
         h("button", { className: "gear", type: "button", "aria-label": "Usuń tę zmianę kwoty", onclick: () => { c.changes = c.changes.filter(x => x !== ch); redo(); } }, viewIcon(DRAW.close)))),
       h("div", null, h("button", { className: "btn", type: "button", onclick: () => {
-        const free = MONTHS.find(m => m > (c.changes.length ? c.changes[c.changes.length - 1].from : MONTHS[0]));
+        const free = MONTHS.find(m => m > startMonth() && m > c.from && !c.changes.some(x => x.from === m));
         if (!free) return toast("Nie ma już wolnych miesięcy.");
-        c.changes.push({ from: free, amount: c.amount, last: false }); redo();
+        c.changes.push({ from: free, amount: (amountNow(c) || c).amount, last: false });
+        c.changes.sort((a, b) => a.from < b.from ? -1 : 1); redo();
       } }, "+ Dodaj zmianę kwoty"))),
     !inDebts && c.group === "raty" && !c.minus && h("div", { className: "field" }, "Do spłaty na początku stycznia 2027 (puste = brak)", h("div", null,
       moneyBox({ label: "Kwota do spłaty: " + c.name, get: () => c.debt, set: v => { c.debt = v; }, empty: () => { c.debt = null; } }))),
@@ -1994,8 +1998,10 @@ function csvExpenses() {
   const list = [...S.expenses, ...S.incomes].sort((a, b) => -byNewest(a, b));
   return "﻿" + ["Data;Rodzaj;Kwota;Kategoria;Opis", ...list.map(e => [e.date, isIncome(e) ? "przychód" : "wydatek", csvNum(e.amount.toFixed(2)), csvText(catOf(e.cat).name), csvText(e.note)].join(";"))].join("\r\n");
 }
+// Tabela sięga końca prognozy, a gdy trwa kredyt, do jego ostatniej raty
+const csvEnd = () => S.categories.reduce((a, c) => c.group === "raty" && c.to > a ? c.to : a, Budzet.planEnd()).slice(0, 4) + "-12";
 function csv() {
-  const n = csvNum, t = csvText;
+  const n = csvNum, t = csvText, R = Budzet.calc(S, csvEnd());
   const months = R.rows.map(r => r.m);
   const out = [["Kategoria", ...months.map(short)].map(t), ["Stan", ...months.map(m => isClosed(m) ? "zamknięty" : "plan")].map(t)];
   const sum = (label, f) => out.push([t(label), ...R.rows.map(r => n(f(r)))]);
@@ -2040,6 +2046,7 @@ function drawBackup() {
       h("p", { className: "small soft" }, "Tym samym plikiem przeniesiesz dane między komputerem a telefonem. Plik nie ma hasła, więc trzymaj go w bezpiecznym miejscu.")),
     autoCard(),
     h("section", { className: "card" }, h("h2", null, "Pliki do Excela (CSV)"),
+      h("p", { className: "small soft" }, "Tabela ma miesiące od stycznia 2027 do: " + full(csvEnd()) + "."),
       h("div", { className: "btns" },
         h("button", { className: "btn", onclick: () => giveFile("budzet-tabela-" + today() + ".csv", "text/csv", csv()) }, "Zapisz tabelę CSV"),
         h("button", { className: "btn", disabled: !S.expenses.length && !S.incomes.length, onclick: () => giveFile("budzet-wpisy-" + today() + ".csv", "text/csv", csvExpenses()) }, "Zapisz wydatki i przychody CSV"))),
