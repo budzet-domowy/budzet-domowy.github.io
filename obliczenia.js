@@ -7,7 +7,7 @@ const Budzet = (() => {
   for (let y = 2027; y < 2127; y++) { YEARS.push(String(y)); for (let m = 1; m <= 12; m++) MONTHS.push(y + "-" + String(m).padStart(2, "0")); }
   const LAST = MONTHS[MONTHS.length - 1], KNOWN = new Map(MONTHS.map((m, i) => [m, i]));
   // Prognozy („wynik na koniec…”) sięgają końca przyszłego roku, ale nie krócej niż do grudnia 2028
-  const planEnd = () => Math.max(2028, new Date().getFullYear() + 1) + "-12";
+  const planEnd = () => Math.min(2126, Math.max(2028, new Date().getFullYear() + 1)) + "-12";
   // Dalsze miesiące liczą się dopiero, gdy ktoś je otworzy. true: trzeba policzyć od nowa.
   let far = "";
   function reach(m) { if (!KNOWN.has(m) || m <= far) return false; far = m.slice(0, 4) + "-12"; return true; }

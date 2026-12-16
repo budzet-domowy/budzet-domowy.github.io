@@ -54,7 +54,7 @@ main.wide{max-width:none}
 ::placeholder{color:var(--soft);opacity:.85}
 textarea{width:100%;min-height:84px;resize:vertical}
 input[type=checkbox]{accent-color:var(--accent);width:22px;height:22px;flex:none}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two>*{min-width:0}.two:has(.money){align-items:end}.two .money,.two .money input{width:100%}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two>*{min-width:0}.two:has(.money){align-items:end}.two .money,.two .money input{width:100%}.dlg .two .money input{min-height:56px}
 .note,.warn{border-radius:var(--r2);padding:11px 13px;font-size:.95rem}
 .note{background:var(--exp);color:var(--closed-ink)}
 .warn{background:var(--over);color:var(--over-ink);margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.warn .btn,.note .btn{color:var(--ink)}.debt .note{margin:8px 0 0}.debt .note .btn{display:block;margin-top:8px}
@@ -144,7 +144,7 @@ input[type=checkbox]{accent-color:var(--accent);width:22px;height:22px;flex:none
 .spent .arr{margin-left:6px;font-size:.8rem}
 .addbox{margin:12px 0 2px}.fix{margin-top:8px}
 @media(max-width:420px){.row>.ico,.trk .ico{display:none}}
-@media(max-width:370px){.money input{width:112px}.undo{width:30px}}
+@media(max-width:370px){.savem summary{flex-wrap:wrap;padding:6px 0}.money input{width:112px}.undo{width:30px}}
 
 /* ---------- Tabela ---------- */
 .tscroll{overflow:auto;max-height:calc(100dvh - 230px);border:1px solid var(--line);border-radius:var(--r2);background:var(--card)}
@@ -269,4 +269,5 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .topay{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;color:inherit}.topay span b,.topay span span{display:block}.topay>b{white-space:nowrap;font-size:1.15rem}
 .payrow .sub{display:block}.payrow .sub:empty{display:none}.due{color:var(--over-ink)!important;font-weight:600}.payrow .neg{font-weight:600}
 .mpick{display:flex;gap:6px;min-width:0}.mpick select{flex:1 1 0;min-width:0}.mpick select+select{flex:0 0 5.6em}.two .mpick{flex-direction:column}.two .mpick select+select{flex:auto}.change .mpick{flex:1 1 230px}.change .mpick select{width:auto}.mpick [hidden]{display:none}
-.mnav .mpick{flex:1;gap:0;justify-content:center}.mnav .mpick select{flex:0 1 auto}.mnav .mpick select+select{flex:0 0 auto}.mnav.year{max-width:320px;margin-bottom:10px}
+.mnav .mpick{flex:1;gap:0;justify-content:center}.mnav .mpick select{flex:0 1 auto;field-sizing:content}.mnav .mpick select+select{flex:0 0 auto}.mnav.year{max-width:320px;margin-bottom:10px}
+@media(max-width:350px){.mnav{gap:4px}.mnav .btn{padding:4px 13px}.mnav select{font-size:1.1rem}}
