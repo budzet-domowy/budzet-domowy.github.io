@@ -165,7 +165,8 @@ const Budzet = (() => {
   function reopen(s, m) {
     const was = s.categories.map(c => [c, plan(s, c, m), value(s, c, m)]);
     Object.assign(month(s, m), { closed: false, snap: {}, live: [] });
-    for (const [c, p, v] of was) setValue(s, c, m, fromExpenses(s, c, m) || fromIncomes(s, c, m) ? p : v);
+    for (const [c, p, v] of was) if ((c.extras || []).some(x => x.m === m)) month(s, m).ov[c.id] = v;
+    else setValue(s, c, m, fromExpenses(s, c, m) || fromIncomes(s, c, m) ? p : v);
   }
 
   // to: tabela do pliku ma stały zakres, niezależny od tego, które lata ktoś wcześniej oglądał
@@ -209,7 +210,7 @@ const Budzet = (() => {
       const start = byPlan ? round(paid + planned) : c.debt;
       // Rata obowiązująca teraz; gdy teraz jej nie ma, najbliższa. Jednorazowe zmiany kwoty się tu nie liczą.
       const t = new Date(), now = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0"), open = MONTHS.filter(m => !(s.months[m] && s.months[m].closed));
-      const next = open.find(m => m >= now && defaultValue(c, m) > 0) || open.find(m => defaultValue(c, m) > 0), only = open.find(m => value(s, c, m) > 0);
+      const next = open.find(m => m >= now && defaultValue(c, m) > 0) || open.find(m => defaultValue(c, m) > 0), only = open.find(m => value(s, c, m) > 0 && !extras(s, c).some(x => x.m === m)); // nadpłata to nie rata
       list.push({ c, byPlan, start, paid: round(paid), planned: round(planned), left: Math.max(0, round(start - paid)), rate: next ? defaultValue(c, next) : only ? value(s, c, only) : 0 });
     }
     return list;
@@ -229,7 +230,8 @@ const Budzet = (() => {
     c.was = c.end = ""; // od teraz koniec policzony, nie wpisany z umowy
     c.before = null;
     let rem = d.left;
-    const clear = end => { if (exact) for (const m of months) if (m > end && isOver(s, c, m)) delete s.months[m].ov[c.id]; };
+    const clear = end => { if (exact) for (const m of months) if (m > end && isOver(s, c, m)) delete s.months[m].ov[c.id];
+      if (exact && c.extras) c.extras = c.extras.filter(x => x.m <= end || shut(x.m)); };
     if (!rem) {
       clear("");
       const i = MONTHS.indexOf(months[0]);
@@ -243,7 +245,10 @@ const Budzet = (() => {
         c.to = m;
         if (c.from > m) c.from = m;
         clear(m);
-        if (over && v > rem && exact) s.months[m].ov[c.id] = rem;
+        if (over && v > rem && exact) {
+          s.months[m].ov[c.id] = rem;
+          for (const x of extras(s, c)) if (x.m === m) x.amount = Math.min(x.amount, rem);
+        }
         if (!over && v > rem) c.changes = [...c.changes.filter(x => x.from < m), { from: m, amount: rem, last: true }]; // last: wyrównanie ostatniej raty, nie zmiana wpisana przez użytkowniczkę
         return;
       }
@@ -308,7 +313,7 @@ const Budzet = (() => {
       const d = debts(s).find(x => x.c === c);
       if (d.planned < d.left) c.debt = round(d.paid + d.planned);
     } else {
-      setValue(s, c, m, round(A.pay + amount));
+      month(s, m).ov[c.id] = round(A.pay + amount);
       if (A.later.length && how === "nizsza") {
         const next = MONTHS[KNOWN.get(m) + 1], now = rate || A.rate, k = A.old ? now / A.old : 1;
         if (!A.interest) c.changes = c.changes.filter(x => !x.last); // przy odsetkach niepełna ostatnia rata zmniejsza się razem z pozostałymi
@@ -316,7 +321,7 @@ const Budzet = (() => {
           ...c.changes.filter(x => x.from > next).map(x => ({ ...x, amount: round(x.amount * k) }))];
         const to = before.to;
         if (!A.interest) replan(s, c, true, true);
-        if (!A.interest && to && c.to > to) { // koniec bez zmian: resztka z dodatkowego miesiąca dochodzi do ostatniej raty
+        if (!A.interest && to && c.to > to && now === A.rate) { // koniec bez zmian: resztka z dodatkowego miesiąca dochodzi do ostatniej raty
           c.to = to;
           cut(to);
           c.changes = c.changes.filter(x => !x.last && x.from <= to);
@@ -339,8 +344,20 @@ const Budzet = (() => {
     }
     c.extras = [...(c.extras || []), { m, amount, all: how === "calosc", debt: c.debt, before }];
   }
-  // Nadpłaty, które nadal są w budżecie (kwotę miesiąca można było potem zmienić ręcznie)
-  const extras = (s, c) => (c.extras || []).filter(x => value(s, c, x.m) >= x.amount && (isOver(s, c, x.m) || !!(s.months[x.m] && s.months[x.m].closed)));
+  // Nadpłaty, które są w budżecie
+  const extras = (s, c) => (c.extras || []).filter(x => isOver(s, c, x.m) || !!(s.months[x.m] && s.months[x.m].closed));
+  // Bank policzył inną kwotę całkowitej spłaty niż wpisana: v to cała kwota tego miesiąca
+  function fixPayoff(s, c, m, v) {
+    const x = extras(s, c).find(x => x.m === m && x.all), rest = extras(s, c).reduce((a, y) => y !== x && y.m === m ? a + y.amount : a, 0);
+    if (!x || v <= rest) return false;
+    if (c.debt === x.debt && x.before && x.before.debt !== null) c.debt = x.before.debt;
+    month(s, m).ov[c.id] = v;
+    x.amount = round(v - rest);
+    const d = debts(s).find(x => x.c === c);
+    if (d.planned < d.left) c.debt = round(d.paid + d.planned);
+    x.debt = c.debt;
+    return true;
+  }
   // Usuwa ostatnią nadpłatę: raty wracają do stanu sprzed niej
   function undoExtra(s, c) {
     const x = extras(s, c).pop();
@@ -369,7 +386,8 @@ const Budzet = (() => {
   // Dług wpisany jako 0 zł: raty znikają, ale ich zasady zostają zapamiętane na wypadek pomyłki
   const RATES = ["amount", "changes", "from", "to", "end"];
   function payOff(s, c) {
-    const before = c.before || Object.fromEntries(RATES.map(k => [k, c[k]]));
+    const before = c.before || { ...Object.fromEntries(RATES.map(k => [k, c[k]])), extras: c.extras || [], ov: {} };
+    if (!c.before) for (const m in s.months) if (!s.months[m].closed && isOver(s, c, m)) before.ov[m] = s.months[m].ov[c.id];
     replan(s, c, true, true);
     c.before = before;
   }
@@ -378,7 +396,13 @@ const Budzet = (() => {
     const d = debts(s).find(x => x.c === c), own = () => c.changes.some(x => !x.last);
     if (!d || !d.left || c.was) return;
     const back = !!c.before;
-    if (back) { Object.assign(c, c.before); c.before = null; }
+    if (back) {
+      const { ov, ...rules } = c.before;
+      Object.assign(c, rules);
+      c.before = null;
+      for (const m in ov || {}) if (!(s.months[m] && s.months[m].closed)) month(s, m).ov[c.id] = ov[m];
+      c.extras = (c.extras || []).filter(x => (s.months[x.m] && s.months[x.m].closed) || isOver(s, c, x.m));
+    }
     const open = MONTHS.find(m => !(s.months[m] && s.months[m].closed));
     if (c.end && c.end >= open) { c.to = c.end; c.changes = c.changes.filter(x => !x.last); return; }
     if (back || !own() || !debts(s).find(x => x.c === c).planned) replan(s, c, own());
@@ -394,6 +418,12 @@ const Budzet = (() => {
     const ids = new Set();
     const list0 = x => (Array.isArray(x) ? x : []).filter(x => x && mon(x.from) && num(x.amount))
       .map(x => ({ from: x.from, amount: x.amount, last: x.last })).sort((a, b) => a.from < b.from ? -1 : 1);
+    const readOv = o => { const ov = {}; for (const k in o || {}) if (mon(k) && num(o[k])) ov[k] = o[k]; return ov; };
+    const readExtras = l => (Array.isArray(l) ? l : []).filter(x => x && mon(x.m) && num(x.amount)).map(x => {
+      const y = x.before;
+      return { m: x.m, amount: x.amount, all: !!x.all, debt: num(x.debt) ? x.debt : null, before: y && num(y.amount) ? { amount: y.amount, changes: list0(y.changes).map(z => ({ ...z, last: !!z.last })),
+        from: mon(y.from), to: mon(y.to), end: mon(y.end), was: mon(y.was), debt: num(y.debt) ? y.debt : null, ov: readOv(y.ov) } : null };
+    });
     const categories = d.categories.map(c => {
       if (!c || typeof c.id !== "string" || !/^[a-z0-9-]+$/i.test(c.id) || ids.has(c.id) ||
           !GROUPS.some(g => g.id === c.group) || typeof c.name !== "string" || !num(c.amount))
@@ -408,15 +438,10 @@ const Budzet = (() => {
         id: c.id, group: c.group, name: c.name, amount: c.amount, gone: mon(c.gone), was: mon(c.was), est: !!c.est, minus: !!c.minus,
         hint: typeof c.hint === "string" ? c.hint : "", from: mon(c.from), to: mon(c.to),
         end: mon(c.end), // ostatnia rata wpisana przez użytkowniczkę, np. z umowy; "" = policzona
-        before: b && num(b.amount) ? { amount: b.amount, changes: list0(b.changes).map(x => ({ ...x, last: !!x.last })), from: mon(b.from), to: mon(b.to), end: mon(b.end) } : null,
+        before: b && num(b.amount) ? { amount: b.amount, changes: list0(b.changes).map(x => ({ ...x, last: !!x.last })), from: mon(b.from), to: mon(b.to), end: mon(b.end), extras: readExtras(b.extras), ov: readOv(b.ov) } : null,
         off: (Array.isArray(c.off) ? c.off : []).filter(x => Number.isInteger(x) && x >= 1 && x <= 12),
         changes, debt: num(c.debt) ? c.debt : null,
-        extras: (Array.isArray(c.extras) ? c.extras : []).filter(x => x && mon(x.m) && num(x.amount)).map(x => {
-          const y = x.before, ov = {};
-          if (y) for (const k in y.ov || {}) if (mon(k) && num(y.ov[k])) ov[k] = y.ov[k];
-          return { m: x.m, amount: x.amount, all: !!x.all, debt: num(x.debt) ? x.debt : null, before: y && num(y.amount) ? { amount: y.amount, changes: list0(y.changes).map(z => ({ ...z, last: !!z.last })),
-            from: mon(y.from), to: mon(y.to), end: mon(y.end), was: mon(y.was), debt: num(y.debt) ? y.debt : null, ov } : null };
-        }), day: Number.isInteger(c.day) && c.day >= 1 && c.day <= 31 ? c.day : 0,
+        extras: readExtras(c.extras), day: Number.isInteger(c.day) && c.day >= 1 && c.day <= 31 ? c.day : 0,
         track: typeof c.track === "boolean" ? c.track && c.group === "zycie" : defaultTrack(c)
       };
     });
@@ -473,6 +498,7 @@ const Budzet = (() => {
     const hidden = {}; // ukryte podpowiedzi: id i dzień, do którego mają być ukryte
     for (const k in d.hidden || {}) if (isDate(d.hidden[k])) hidden[k] = d.hidden[k];
     const out = { app: "budzet-domowy", v: VERSION, hidden, categories, months, expenses, incomes, openings, goals, moves, ideas, saved: num(d.saved) ? d.saved : 0, lastBackup: typeof d.lastBackup === "string" ? d.lastBackup : "" };
+    for (const c of categories) c.extras = extras(out, c); // nadpłata bez kwoty w miesiącu nie ma czego opisywać
     // Do wersji 4 budżet kończył się w grudniu 2028. Raty, które się w nim nie mieściły, dostają prawdziwy koniec; kwoty do 2028 zostają.
     if (!(d.v >= 5)) for (const c of categories) {
       if (c.was === "2028-12") c.was = LAST;
@@ -496,5 +522,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, payOff, refit, loan, afterExtra, overpay, extras, undoExtra, normalize, template };
+  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, payOff, refit, loan, afterExtra, overpay, extras, undoExtra, fixPayoff, normalize, template };
 })();

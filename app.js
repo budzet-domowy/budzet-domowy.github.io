@@ -303,14 +303,21 @@ const row = m => R.rows[MONTHS.indexOf(m)];
 const cellOpts = (c, m, keys) => ({
   label: c.name + ", " + full(m), keys,
   get: () => Budzet.value(S, c, m),
-  set: v => Budzet.setValue(S, c, m, v),
-  empty: () => Budzet.setValue(S, c, m, null),
+  set: v => { if (!putValue(c, m, v)) toast(HAS_EXTRA, "Otwórz Długi", () => go("dlugi")); },
+  empty: () => { if (!putValue(c, m, null)) toast(HAS_EXTRA, "Otwórz Długi", () => go("dlugi")); },
   locked: () => isClosed(m)
 });
+// Miesiąc z nadpłatą: zmiana samej kwoty zgubiłaby nadpłatę, a raty zostałyby przeliczone. Kwotę spłaty całości można poprawić wprost.
+const HAS_EXTRA = "W tym miesiącu jest nadpłata. Usuń ją w „Długach” i wpisz od nowa.";
+const extrasIn = (c, m) => Budzet.extras(S, c).filter(x => x.m === m);
+function putValue(c, m, v) {
+  if (!extrasIn(c, m).length) { Budzet.setValue(S, c, m, v); return true; }
+  return v === Budzet.value(S, c, m) || !!v && Budzet.fixPayoff(S, c, m, v);
+}
 const undoBtn = (c, m, tab) => h("button", {
   className: "undo", type: "button", tabIndex: tab, title: "Przywróć kwotę domyślną",
   "aria-label": "Przywróć kwotę domyślną: " + c.name + ", " + full(m),
-  onclick: () => { if (isClosed(m)) return; Budzet.setValue(S, c, m, null); commit(); }
+  onclick: () => { if (isClosed(m)) return; if (extrasIn(c, m).length) return removeExtra(c.id, m); Budzet.setValue(S, c, m, null); commit(); }
 }, "↺");
 
 /* ---------- Dodawanie pozycji ---------- */
@@ -630,7 +637,7 @@ function itemForm(c, m) {
         if (v !== Budzet.value(S, c, m)) {
           // Przypominam o przeliczeniu tylko wtedy, gdy raty dotąd zgadzały się z długiem (kredyt z odsetkami się nie zgadza)
           const d0 = c.group === "raty" && c.debt !== null && Budzet.debts(S).find(x => x.c === c), fits = d0 && Math.abs(d0.planned - d0.left) < .005;
-          Budzet.setValue(S, c, m, v);
+          if (!putValue(c, m, v)) return HAS_EXTRA;
           const d = fits && Budzet.debts(S).find(x => x.c === c);
           if (d && Math.abs(d.planned - d.left) > .004) setTimeout(() => {
             const data = S, stamp = S.saved;
@@ -729,6 +736,7 @@ function deleteForm(c, month) {
     if (list.length && !to.value) return "Wybierz, co zrobić z wpisami.";
     if (list.length && to.value !== "-" && !catOf(to.value)) return "Tej kategorii już nie ma. Wybierz inną.";
     if (!debtBox.hidden && !debtTo.value) return "Wybierz, co zrobić z długiem.";
+    if (how === "raz" && extrasIn(c, m).length) return HAS_EXTRA.replace(" i wpisz od nowa", "");
     const copy = JSON.stringify(S), ids = new Set(list.map(e => e.id)), key = inc ? "incomes" : "expenses";
     if (to.value === "-") S[key] = S[key].filter(e => !ids.has(e.id));
     else for (const e of list) {
@@ -745,6 +753,7 @@ function deleteForm(c, month) {
       const gone = c.gone && c.gone === c.to; // dług już wcześniej zdjęty z listy na nią nie wraca
       if (!c.to || c.to > prev) { c.was = c.was || c.to || LAST; c.to = prev; }
       for (const x in S.months) if (x >= m) delete S.months[x].ov[c.id];
+      c.extras = (c.extras || []).filter(x => x.m < m);
       if (gone || !debtBox.hidden && debtTo.value === "-") c.gone = c.to;
     }
     // Ostatnie zabezpieczenie: danych, których nie dałoby się potem odczytać, nie zapisujemy
@@ -1780,7 +1789,8 @@ function drawDebts() {
       // Kredyt z odsetkami: raty do wpisanego końca dają więcej niż kwota do spłaty, więc koniec zostaje taki, jak w banku
       const credit = d => !!d.c.end && d.c.end === d.c.to && !d.c.was && !d.byPlan && d.planned > d.left + .004;
       // Zapowiedziana zmiana raty, np. niższa rata po nadpłacie
-      const next = () => { const x = c.changes.find(x => !x.last && x.from > startMonth() && (!c.to || x.from <= c.to)); return x && "od " + OF[mi(x.from)] + " " + x.from.slice(0, 4) + " rata: " + zl(x.amount); };
+      const nextOf = c => c.changes.find(x => !x.last && x.from > startMonth() && (!c.to || x.from <= c.to)), since = m => "od " + OF[mi(m)] + " " + m.slice(0, 4);
+      const next = () => { const x = nextOf(c); return x && since(x.from) + " rata: " + zl(x.amount); };
       const fresh = () => Budzet.debts(S).find(x => x.c.id === c.id); // po id, bo druga karta mogła wczytać dane od nowa
       // Usunięte raty (c.was) wracają tylko przez „Przywróć” albo „Przelicz raty”
       const again = it => {
@@ -1796,7 +1806,7 @@ function drawDebts() {
           : credit(d) ? "Raty do wybranego końca dają razem " + zl(d.planned) + ", czyli o " + zl(Math.round((d.planned - d.left) * 100) / 100) + " więcej, niż zostało do spłaty. Przy kredycie z odsetkami to normalne. Jeśli to pomyłka, przelicz raty, a koniec wypadnie wcześniej."
           : "Raty w budżecie dają razem " + zl(d.planned) + ", a do spłaty zostało " + zl(d.left) + "."; }),
         fix);
-      bind(() => { const d = D(); warn.className = credit(d) ? "note" : "warn"; warn.hidden = d.byPlan || !d.rate && !d.planned && !c.was || !(d.planned > d.left + .004 || d.planned < d.left - .004); fix.hidden = !c.to && d.planned < d.left; });
+      bind(() => { const d = D(); warn.className = credit(d) ? "note" : "warn"; warn.hidden = d.byPlan || !d.rate && !c.was && d.planned <= d.left + .004 || !(d.planned > d.left + .004 || d.planned < d.left - .004); fix.hidden = !c.to && d.planned < d.left; });
       return h("section", { className: "card debt" },
         h("div", { className: "top" }, h("h2", null, c.name), live("b", "num", () => zl(D().left))),
         h("div", { className: "bar" }, fill),
@@ -1838,6 +1848,12 @@ function drawDebts() {
                 if (d.byPlan) { it.debt = d.start; it.end = ""; } // dług zostaje ten sam, zmienia się tylko liczba rat
                 const b = it.before || it;
                 (amountNow(b) || b).amount = v; again(it);
+              } }))),
+            // Niższa rata po nadpłacie zaczyna się później, więc ma własne pole
+            nextOf(c) && h("div", { className: "field" }, "Rata " + since(nextOf(c).from), h("div", null,
+              moneyBox({ label: "Rata " + since(nextOf(c).from) + ": " + c.name, get: () => (nextOf(c) || c).amount, set: v => {
+                const d = fresh(), x = d && nextOf(d.c);
+                if (x) { x.amount = v; again(d.c); }
               } })))),
           h("p", { className: "small soft" }, "Wpisz kwotę z banku. Ostatnia rata policzy się sama, a przy kredycie z odsetkami zostaje data wpisana w „Do (włącznie)”. Kolejne raty odejmą się od długu, gdy zamkniesz następne miesiące."),
           rules));
@@ -1853,40 +1869,52 @@ function extraForm(id) {
   let m = first, end = "", touched = ""; // touched: pole poprawione ręcznie, nie nadpisuję go podpowiedzią
   const what = h("select", { onchange: () => { amount.value = ""; touched = ""; show(); } }, h("option", { value: "" }, "nadpłacam część"), h("option", { value: "calosc" }, "spłacam całość"));
   const amount = moneyIn(null), rate = moneyIn(null), amountName = h("span");
-  const how = h("select", { onchange: () => { touched = ""; show(); } }, h("option", { value: "krotszy" }, "krótszy okres, rata bez zmian"), h("option", { value: "nizsza" }, "niższa rata, koniec bez zmian"));
+  const how = h("select", { onchange: () => { touched = ""; show(); } }, h("option", { value: "krotszy" }, "krótszy okres, rata bez zmian"), h("option", { value: "nizsza" }, "niższa rata, podobny koniec"));
   const howBox = h("label", null, "Co zmieni się po nadpłacie", how), rateBox = h("label", null, "Nowa rata od następnego miesiąca", boxed(rate));
   const endPick = h("span"), endBox = h("div", { className: "field" }, "Nowa ostatnia rata", endPick), tip = h("p", { className: "small soft" }), out = h("div", { className: "sim" });
   const drawEnd = v => { end = v; endPick.replaceChildren(monthSelect(v, null, "Nowa ostatnia rata", x => { end = x; touched = "end"; show(); })); };
   const value = () => amount.value.trim() ? parse(amount.value) : 0;
+  // Przy odsetkach dług w aplikacji maleje o całe raty, więc z czasem różni się od banku. Od tej kwoty zależy podpowiedź.
+  const D0 = Budzet.debts(S).find(d => d.c === c), withBank = Budzet.loan(S, c, m).interest;
+  const bank = moneyIn(D0.left), bankBox = h("label", { hidden: !withBank }, "Ile teraz zostało do spłaty (sprawdź w banku)", boxed(bank));
+  const setBank = (s, k) => { const n = parse(bank.value), d = Budzet.debts(s).find(d => d.c === k); if (withBank && n > 0 && n !== d.left) k.debt = Math.round((n + d.paid) * 100) / 100; };
+  const base = () => { const s = Budzet.normalize(JSON.parse(JSON.stringify(S))), k = s.categories.find(x => x.id === id); setBank(s, k); return [s, k]; };
   const opts = v => ({ m, amount: v, how: what.value || how.value, rate: parse(rate.value) || 0, end });
   // Próba na kopii danych: pokazuje skutek, zanim cokolwiek się zapisze
-  const test = v => {
-    const s = Budzet.normalize(JSON.parse(JSON.stringify(S))), k = s.categories.find(x => x.id === id);
-    Budzet.overpay(s, k, opts(v));
+  const test = (v, guess) => {
+    const [s, k] = base();
+    Budzet.overpay(s, k, guess ? { ...opts(v), rate: 0, end: "" } : opts(v));
     return { k, d: Budzet.debts(s).find(x => x.c === k), row: Budzet.calc(s, m).rows.find(r => r.m === m) };
   };
   const bad = () => {
     if (!catOf(id)) return "Tego długu już nie ma.";
     if (isClosed(m)) return "Miesiąc " + full(m) + " jest zamknięty. Wybierz inny albo najpierw go otwórz.";
-    const v = value(), L = Budzet.loan(S, catOf(id), m);
+    if (withBank && !(parse(bank.value) > 0)) return "Wpisz, ile teraz zostało do spłaty.";
+    const v = value(), [s, k] = base(), L = Budzet.afterExtra(s, k, m, v || 0), at = x => MONTHS.indexOf(x);
     if (!L.due) return "W tym miesiącu dług będzie już spłacony. Wybierz wcześniejszy miesiąc.";
     if (Number.isNaN(v)) return "Popraw kwotę, np. 5000.";
     if (!v) return what.value ? "Wpisz kwotę całkowitej spłaty." : "Wpisz kwotę nadpłaty, np. 5000.";
     if (what.value) return v < L.due / 2 ? "To dużo mniej, niż zostało do spłaty (około " + zl(L.due) + "). Jeśli płacisz część, wybierz „nadpłacam część”." : "";
     if (v >= L.rest) return L.rest ? "Po racie z tego miesiąca zostanie około " + zl(L.rest) + ", więc to wystarczy na wszystko. Wybierz „spłacam całość”." : "Rata z tego miesiąca i tak kończy spłatę. Wybierz wcześniejszy miesiąc.";
     if (!L.later.length) return "";
-    if (how.value === "nizsza" && !(parse(rate.value) > 0)) return "Wpisz nową ratę.";
+    if (how.value === "nizsza") {
+      const r = parse(rate.value);
+      if (!(r > 0)) return "Wpisz nową ratę.";
+      if (r > L.old) return "Nowa rata nie może być wyższa niż dotychczasowa (" + zl(L.old) + ").";
+      if (r < L.rate * .8) return "Przy takiej racie dług nie spłaciłby się na czas. Wychodzi około " + zl(L.rate) + ". Sprawdź kwotę w banku.";
+    }
     if (how.value === "krotszy" && L.interest && (end <= m || end > catOf(id).to)) return "Nowa ostatnia rata musi wypaść po miesiącu nadpłaty i nie później niż teraz (" + full(catOf(id).to) + ").";
+    if (how.value === "krotszy" && L.interest && at(end) - at(m) < (at(L.end) - at(m)) * .8) return "Przy tej racie dług nie spłaci się tak szybko. Wychodzi około: " + full(L.end) + ". Sprawdź datę w banku.";
     return "";
   };
   const line = (a, b, cls) => h("div", null, h("span", null, a), h("b", { className: cls || "" }, b));
   const show = () => {
-    const now = catOf(id), all = !!what.value;
-    if (!now) return;
-    const L = Budzet.loan(S, now, m);
+    const all = !!what.value;
+    if (!catOf(id)) return;
+    const [s, now] = base(), L = Budzet.loan(s, now, m);
     if (all && touched !== "amount") amount.value = num2text(L.due);
     amountName.textContent = all ? "Kwota całkowitej spłaty" : "Kwota nadpłaty";
-    const v = value() || 0, A = Budzet.afterExtra(S, now, m, v), part = !all && A.later.length > 0;
+    const v = value() || 0, A = Budzet.afterExtra(s, now, m, v), part = !all && A.later.length > 0;
     howBox.hidden = !part;
     rateBox.hidden = !part || how.value !== "nizsza";
     endBox.hidden = !part || how.value !== "krotszy" || !A.interest;
@@ -1895,23 +1923,27 @@ function extraForm(id) {
     tip.textContent = all ? "To zamiast zwykłej raty w tym miesiącu. Dokładną kwotę na dzień spłaty poda bank, więc wpisz ją tutaj."
       : "Nadpłata jest dodatkiem do zwykłej raty." + (part && A.interest ? " Podpowiedź liczę z Twoich rat i daty końca, więc jest przybliżona. Gdy bank poda " + (how.value === "nizsza" ? "nową ratę" : "nową datę") + ", popraw ją tutaj." : "");
     if (!A.interest) tip.textContent += " Liczę bez odsetek. Jeśli bank je dolicza, najpierw ustaw w „Popraw” datę końca z umowy.";
-    out.hidden = !!bad();
-    if (out.hidden) return;
-    const T = test(v), before = A.d.planned, saved = Math.round((before - T.d.planned) * 100) / 100;
+    const why = bad();
+    out.hidden = !!why && !v;
+    out.className = why ? "warn" : "sim";
+    if (why) return out.replaceChildren(why);
+    const T = test(v), saved = Math.round((A.d.planned - test(v, true).d.planned) * 100) / 100, near = A.interest ? "około " : "";
     out.replaceChildren(...[
       line("Do zapłaty w miesiącu " + full(m), zl(Math.round((all ? A.had + v : A.pay + v) * 100) / 100)),
       T.k.to && line("Ostatnia rata", now.to && now.to !== T.k.to ? full(now.to) + " → " + full(T.k.to) : full(T.k.to)),
       part && how.value === "nizsza" && line("Rata", zl(A.old) + " → " + zl(parse(rate.value))),
       A.interest && saved > 0 && line("Mniej odsetek, około", zl(Math.round(saved)), "pos"),
-      line("Zostanie w tym miesiącu", zl(T.row.left), sign(T.row.left)),
+      line("Do spłaty po tym miesiącu", all ? zl(0) : near + zl(near ? Math.round(A.rest - v) : Math.round((A.rest - v) * 100) / 100)),
+      line("Zostanie w budżecie w tym miesiącu", zl(T.row.left), sign(T.row.left)),
       T.row.left < 0 && h("p", { className: "small soft" }, "W tym miesiącu wydasz więcej, niż wpłynie. " + (S.goals.some(g => Budzet.balance(S, g) > 0) ? "Jeśli bierzesz pieniądze z odłożonych, wpisz też wypłatę z celu w „Oszczędzaniu”." : "Sprawdź, czy masz na to odłożone pieniądze."))
     ].filter(Boolean));
   };
   amount.oninput = () => { touched = what.value ? "amount" : touched; show(); };
   rate.oninput = () => { touched = "rate"; show(); };
+  bank.oninput = show;
   show();
   smallForm("Nadpłać lub spłać: " + c.name, [
-    h("label", null, "Co robisz", what),
+    h("label", null, "Co robisz", what), bankBox, withBank && D0.paid > 0 && h("p", { className: "small soft" }, "Aplikacja odejmuje od długu całe raty, razem z odsetkami, więc w banku może być więcej."),
     h("label", null, amountName, boxed(amount)),
     h("div", { className: "field" }, "Kiedy", monthSelect(m, null, "Miesiąc nadpłaty", v => { m = v; touched = touched === "amount" ? touched : ""; show(); })),
     howBox, rateBox, endBox, tip, out
@@ -1919,6 +1951,7 @@ function extraForm(id) {
     const b = bad();
     if (b) return b;
     const copy = JSON.stringify(S), v = value(), all = !!what.value, k = catOf(id);
+    setBank(S, k);
     Budzet.overpay(S, k, opts(v));
     setTimeout(() => { // po zapisie, żeby „Cofnij” wiedziało, czy coś się jeszcze zmieniło
       const data = S, stamp = S.saved;
@@ -1929,16 +1962,19 @@ function extraForm(id) {
     });
   }, what);
 }
+function removeExtra(id, m) {
+  const k = catOf(id), x = k && Budzet.extras(S, k).pop();
+  if (!x || isClosed(x.m)) return;
+  if (m && x.m !== m) return toast("Po tej nadpłacie są następne. Najpierw usuń je w „Długach”.", "Otwórz Długi", () => go("dlugi"));
+  if (!confirm("Usunąć " + (x.all ? "spłatę całości" : "nadpłatę") + " (" + zl(x.amount) + ", " + full(x.m) + ")?\n\nRaty wrócą do stanu sprzed jej wpisania. Zmiany rat tego długu zrobione później też znikną.")) return;
+  if (Budzet.undoExtra(S, k)) { commit(true); toast("Usunięto. Raty są takie jak wcześniej."); }
+}
 function extraList(c) {
   const list = Budzet.extras(S, c), last = list[list.length - 1];
   return list.length > 0 && h("div", { className: "extras" }, list.map(x => h("div", { className: "exp auto" },
     h("div", { className: "nm" }, (x.all ? "Spłata całości: " : "Nadpłata: ") + full(x.m), h("div", { className: "sub" }, isClosed(x.m) ? "odjęta od długu" : "odejmie się od długu, gdy zamkniesz ten miesiąc")),
     h("b", null, zl(x.amount)),
-    x === last && x.before && !isClosed(x.m) && h("button", { className: "gear", type: "button", title: "Usuń", "aria-label": "Usuń: " + (x.all ? "spłata całości" : "nadpłata") + ", " + c.name + ", " + full(x.m), onclick: () => {
-      if (!confirm("Usunąć " + (x.all ? "spłatę całości" : "nadpłatę") + " (" + zl(x.amount) + ", " + full(x.m) + ")?\n\nRaty wrócą do stanu sprzed jej wpisania. Zmiany rat tego długu zrobione później też znikną.")) return;
-      const k = catOf(c.id);
-      if (k && Budzet.undoExtra(S, k)) { commit(true); toast("Usunięto. Raty są takie jak wcześniej."); }
-    } }, viewIcon(DRAW.bin)))));
+    x === last && x.before && !isClosed(x.m) && h("button", { className: "gear", type: "button", title: "Usuń", "aria-label": "Usuń: " + (x.all ? "spłata całości" : "nadpłata") + ", " + c.name + ", " + full(x.m), onclick: () => removeExtra(c.id) }, viewIcon(DRAW.bin)))));
 }
 function addDebt(close) {
   const d = { debt: null, rate: null };
