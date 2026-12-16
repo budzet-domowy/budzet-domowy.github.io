@@ -271,3 +271,4 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .mpick{display:flex;gap:6px;min-width:0}.mpick select{flex:1 1 0;min-width:0}.mpick select+select{flex:0 0 5.6em}.two .mpick{flex-direction:column}.two .mpick select+select{flex:auto}.change .mpick{flex:1 1 230px}.change .mpick select{width:auto}.mpick [hidden]{display:none}
 .mnav .mpick{flex:1;gap:0;justify-content:center}.mnav .mpick select{flex:0 1 auto;field-sizing:content}.mnav .mpick select+select{flex:0 0 auto}.mnav.year{max-width:320px;margin-bottom:10px}
 @media(max-width:350px){.mnav{gap:4px}.mnav .btn{padding:4px 13px}.mnav select{font-size:1.1rem}}
+.sim>div>b{margin-left:auto}.extras{margin-top:8px}
