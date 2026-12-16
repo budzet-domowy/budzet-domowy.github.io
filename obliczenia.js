@@ -270,7 +270,8 @@ const Budzet = (() => {
     let left = d.left;
     for (const [x, v] of pays) if (x < m) left = Math.max(0, left * (1 + i) - v);
     const pay = value(s, c, m), rest = Math.max(0, round(left * (1 + i) - pay));
-    return { d, i, interest, left: round(left), pay, rest, later: pays.filter(([x, v]) => x > m && v > 0) };
+    const had = round(extras(s, c).reduce((a, x) => x.m === m ? a + x.amount : a, 0)); // nadpłaty już wpisane w tym miesiącu
+    return { d, i, interest, left: round(left), had, due: Math.max(0, round(left - had)), pay, rest, later: pays.filter(([x, v]) => x > m && v > 0) };
   }
   // Rata bez wyrównania na końcu i bez miesięcy wyłączonych
   const rateAt = (c, m) => c.changes.reduce((a, x) => !x.last && x.from <= m ? x.amount : a, c.amount);
@@ -302,7 +303,7 @@ const Budzet = (() => {
         if (c.from > m) c.from = m;
         c.changes = c.changes.filter(x => !x.last && x.from <= m);
       }
-      month(s, m).ov[c.id] = amount;
+      month(s, m).ov[c.id] = round(amount + A.had);
       // Bank chce mniej, niż wynika z rachunku: dług zmniejsza się do tego, co naprawdę zapłacisz
       const d = debts(s).find(x => x.c === c);
       if (d.planned < d.left) c.debt = round(d.paid + d.planned);

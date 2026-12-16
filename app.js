@@ -1869,10 +1869,10 @@ function extraForm(id) {
     if (!catOf(id)) return "Tego długu już nie ma.";
     if (isClosed(m)) return "Miesiąc " + full(m) + " jest zamknięty. Wybierz inny albo najpierw go otwórz.";
     const v = value(), L = Budzet.loan(S, catOf(id), m);
-    if (!L.left) return "W tym miesiącu dług będzie już spłacony. Wybierz wcześniejszy miesiąc.";
+    if (!L.due) return "W tym miesiącu dług będzie już spłacony. Wybierz wcześniejszy miesiąc.";
     if (Number.isNaN(v)) return "Popraw kwotę, np. 5000.";
     if (!v) return what.value ? "Wpisz kwotę całkowitej spłaty." : "Wpisz kwotę nadpłaty, np. 5000.";
-    if (what.value) return v < L.left / 2 ? "To dużo mniej, niż zostało do spłaty (około " + zl(L.left) + "). Jeśli płacisz część, wybierz „nadpłacam część”." : "";
+    if (what.value) return v < L.due / 2 ? "To dużo mniej, niż zostało do spłaty (około " + zl(L.due) + "). Jeśli płacisz część, wybierz „nadpłacam część”." : "";
     if (v >= L.rest) return L.rest ? "Po racie z tego miesiąca zostanie około " + zl(L.rest) + ", więc to wystarczy na wszystko. Wybierz „spłacam całość”." : "Rata z tego miesiąca i tak kończy spłatę. Wybierz wcześniejszy miesiąc.";
     if (!L.later.length) return "";
     if (how.value === "nizsza" && !(parse(rate.value) > 0)) return "Wpisz nową ratę.";
@@ -1884,7 +1884,7 @@ function extraForm(id) {
     const now = catOf(id), all = !!what.value;
     if (!now) return;
     const L = Budzet.loan(S, now, m);
-    if (all && touched !== "amount") amount.value = num2text(L.left);
+    if (all && touched !== "amount") amount.value = num2text(L.due);
     amountName.textContent = all ? "Kwota całkowitej spłaty" : "Kwota nadpłaty";
     const v = value() || 0, A = Budzet.afterExtra(S, now, m, v), part = !all && A.later.length > 0;
     howBox.hidden = !part;
@@ -1899,7 +1899,7 @@ function extraForm(id) {
     if (out.hidden) return;
     const T = test(v), before = A.d.planned, saved = Math.round((before - T.d.planned) * 100) / 100;
     out.replaceChildren(...[
-      line("Do zapłaty w miesiącu " + full(m), zl(Budzet.value(S, now, m) && !all ? A.pay + v : v)),
+      line("Do zapłaty w miesiącu " + full(m), zl(Math.round((all ? A.had + v : A.pay + v) * 100) / 100)),
       T.k.to && line("Ostatnia rata", now.to && now.to !== T.k.to ? full(now.to) + " → " + full(T.k.to) : full(T.k.to)),
       part && how.value === "nizsza" && line("Rata", zl(A.old) + " → " + zl(parse(rate.value))),
       A.interest && saved > 0 && line("Mniej odsetek, około", zl(Math.round(saved)), "pos"),
