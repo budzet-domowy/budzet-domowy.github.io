@@ -311,7 +311,7 @@ const Budzet = (() => {
       setValue(s, c, m, round(A.pay + amount));
       if (A.later.length && how === "nizsza") {
         const next = MONTHS[KNOWN.get(m) + 1], now = rate || A.rate, k = A.old ? now / A.old : 1;
-        c.changes = c.changes.filter(x => !x.last);
+        if (!A.interest) c.changes = c.changes.filter(x => !x.last); // przy odsetkach niepełna ostatnia rata zmniejsza się razem z pozostałymi
         c.changes = [...c.changes.filter(x => x.from <= m), { from: next, amount: now, last: false },
           ...c.changes.filter(x => x.from > next).map(x => ({ ...x, amount: round(x.amount * k) }))];
         const to = before.to;
