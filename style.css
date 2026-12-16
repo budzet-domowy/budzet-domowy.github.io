@@ -252,7 +252,8 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .item[aria-pressed=true]{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r2);padding-left:10px;padding-right:10px;margin:0 -10px;width:calc(100% + 20px)}
 @media(max-width:350px){.mini b{font-size:1.15rem}.mini .card{padding:12px}}
 .pay h2 .sub{display:block;font-weight:400}.payrow{display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--line);cursor:pointer}.payrow span{flex:1;min-width:0;overflow-wrap:anywhere}.payrow b{white-space:nowrap}
-.payrow:has(:checked) span,.payrow:has(:checked) b{color:var(--soft);text-decoration:line-through;font-weight:400}
+.payrow:has(:checked) span,.payrow:has(:checked) b{color:var(--soft);font-weight:400}
+.payrow:has(:checked) .pname,.payrow:has(:checked) b{text-decoration:line-through}
 .payline{display:flex;align-items:center;border-bottom:1px solid var(--line)}.payline .payrow{flex:1;min-width:0;border:0}.pay .btn{margin-top:12px}
 .vhead{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}.vhead span{display:block;font-size:.87rem;color:var(--soft)}.vhead b{font-size:1.2rem}
 .vbars{display:grid;grid-template-columns:1fr 1fr;gap:16px;height:320px;margin:8px 0 12px;border-bottom:2px solid var(--line)}
@@ -266,3 +267,4 @@ td.cell.exp{display:table-cell;padding:0;background:var(--exp)}
 .vkeys .dot{margin-top:2px}.vkeys span:last-child{min-width:0;overflow-wrap:anywhere}.vkeys b{display:block;white-space:nowrap}.vkeys button[aria-pressed=true]{background:var(--accent-bg);color:var(--accent-ink)}
 .ord{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);color:var(--ink)}.ord>span{flex:1;min-width:0}.ord .sub{display:block}.ord .btn{min-width:48px;padding:4px 10px;font-size:1.1rem}
 .topay{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;color:inherit}.topay span b,.topay span span{display:block}.topay>b{white-space:nowrap;font-size:1.15rem}
+.payrow .sub{display:block}.payrow .sub:empty{display:none}.due{color:var(--over-ink)!important;font-weight:600}.payrow .neg{font-weight:600}

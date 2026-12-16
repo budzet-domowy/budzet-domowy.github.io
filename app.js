@@ -315,7 +315,7 @@ const undoBtn = (c, m, tab) => h("button", {
 /* ---------- Dodawanie pozycji ---------- */
 function addCategory(props) {
   const id = "wlasna-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, track: props.group === "zycie", ...props };
+  const c = { id, group: "", name: "", amount: 0, est: false, minus: false, hint: "", from: "", to: "", off: [], changes: [], debt: null, day: 0, track: props.group === "zycie", ...props };
   // „Mniej na ratach…” ma zostać na końcu swojej grupy
   const i = S.categories.findIndex(x => x.group === c.group && x.minus);
   S.categories.splice(i < 0 ? S.categories.length : i, 0, c);
@@ -338,6 +338,8 @@ const draftMoney = (d, key, label) => moneyBox({ label, get: () => d[key], set: 
 
 const ADD_LABEL = { przychody: "+ Stały przychód co miesiąc", mieszkanie: "+ Dodaj rachunek", zycie: "+ Dodaj kategorię", raty: "+ Dodaj ratę" };
 // Kategoria o tej samej nazwie w grupie (wielkość liter bez znaczenia)
+// Zmiana kwoty „od miesiąca”, która obowiązuje teraz (jeśli jest); inaczej liczy się kwota podstawowa
+const amountNow = c => c.changes.filter(x => x.from <= startMonth() && !x.last).pop(); // bez wyrównania ostatniej raty
 const sameName = (group, n, m) => S.categories.find(c => c.group === group && !(m && isEnded(c, m)) && c.name.trim().toLocaleLowerCase("pl") === n.toLocaleLowerCase("pl"));
 function addEntry(g, m) {
   const life = g.id === "zycie", inc = g.id === "przychody";
@@ -606,18 +608,22 @@ function itemForm(c, m) {
     const b = document.querySelector('[data-key="z' + c.id + '"]'); if (b) { const d = b.closest("details"); if (d) d.open = true; b.scrollIntoView({ block: "center" }); }
   }) }, "Daty i zasady");
   // Rachunki i raty: od razu także kwota w tym miesiącu
-  const bill = isBill(c) && m && !isClosed(m), sum = bill && moneyIn(Budzet.value(S, c, m));
+  const term = isBill(c) && daySelect(c.day);
+  const bill = isBill(c) && m && !isClosed(m), sum = bill && moneyIn(Budzet.value(S, c, m)), id = c.id, sum0 = bill && sum.value, term0 = term && term.value;
   smallForm(c.name, [h("label", null, "Nazwa", name),
     bill && h("label", null, "Kwota: " + full(m), boxed(sum)),
     bill && h("p", { className: "small soft" }, "Kwota zmieni się tylko w tym miesiącu. Na stałe zmienisz ją w „Daty i zasady”."),
+    term && h("label", null, "Termin, w każdym miesiącu", term),
     h("div", { className: "btns" },
       h("button", { className: "btn danger", type: "button", onclick: e => leave(e, () => deleteForm(c, m)) }, "Usuń…"),
       rules)],
     bill ? "Zapisz" : "Zapisz nazwę", () => {
-      const n = name.value.trim(), other = n && sameName(c.group, n, m);
+      const c = catOf(id), n = name.value.trim(), other = c && n && sameName(c.group, n, m); // po id, bo druga karta mogła wczytać dane od nowa
+      if (!c) return "Tej pozycji już nie ma. Zamknij okno.";
+      if (bill && isClosed(m)) return "Ten miesiąc jest już zamknięty.";
       if (!n) return "Wpisz nazwę.";
       if (other && other !== c) return "Taka nazwa już jest w tej grupie.";
-      if (bill) {
+      if (bill && sum.value !== sum0) {
         const v = sum.value.trim() || Budzet.value(S, c, m) ? parse(sum.value) : 0; // puste pole przy 0 zł: kwota bez zmian
         if (Number.isNaN(v)) return "Wpisz kwotę, np. 120,50.";
         if (v !== Budzet.value(S, c, m)) {
@@ -627,11 +633,12 @@ function itemForm(c, m) {
             const data = S, stamp = S.saved;
             toast("Raty dają teraz razem " + zl(d.planned) + ", a do spłaty jest " + zl(d.left) + ".", "Przelicz raty", () => {
               if (S !== data || S.saved !== stamp) return toast("W międzyczasie coś się zmieniło. Raty przeliczysz w „Długach”.");
-              Budzet.replan(S, c, true); commit(true); toast("Raty przeliczone.");
+              recount(c, true);
             });
           });
         }
       }
+      if (term && term.value !== term0) c.day = Number(term.value);
       c.name = n;
     }, rules); // bez kursora w nazwie, żeby telefon nie wysuwał klawiatury
 }
@@ -649,11 +656,10 @@ function bringBack(c) {
   if (!canReturn(c)) return toast("Tej pozycji nie można teraz przywrócić.");
   const once = !c.was && c.from && c.from === c.to;
   // Zmiany wysokości raty zostają. Wyrównanie w dawnym ostatnim miesiącu policzy się od nowa.
-  const last = c.was || end;
   c.to = c.was >= m ? (c.was === MONTHS[23] ? "" : c.was) : once ? m : "";
   c.was = c.gone = "";
   for (const x of MONTHS) if (x > end && x < m && !isClosed(x) && !Budzet.isOver(S, c, x)) Budzet.setValue(S, c, x, 0);
-  if (c.group === "raty" && c.debt !== null) { c.changes = c.changes.filter(x => x.from !== last); Budzet.replan(S, c, true); } // raty tylko do spłaty długu
+  if (c.group === "raty" && c.debt !== null) { c.changes = c.changes.filter(x => !x.last); Budzet.replan(S, c, true); } // raty tylko do spłaty długu
   commit(true);
   const data = S, stamp = S.saved;
   toast("Przywrócono: " + c.name + ". " + (once ? "Tylko miesiąc: " + full(m) : "Od: " + full(m) + ", do: " + full(c.to || MONTHS[23])) + ".", "Cofnij", () => {
@@ -774,7 +780,7 @@ function progress(c, m) {
     const s = Budzet.spent(S, c, m), p = Budzet.plan(S, c, m), pct = p ? s / p * 100 : 0;
     fill.style.width = Math.min(100, pct) + "%";
     box.className = "prog " + (pct > 100 ? "red" : pct > 80 ? "yellow" : "green");
-    text.textContent = !p ? "wydane " + zl(s) + " · plan nieustalony" : "wydane " + zl(s) + " z " + zl(p) + (pct > 100 ? " · ponad plan o " + zl(Math.round((s - p) * 100) / 100) : " · " + Math.floor(pct) + "%");
+    text.textContent = !p ? "wydane " + zl(s) + " · plan nieustalony" : "wydane " + zl(s) + " z " + zl(p) + (pct > 100 ? " · ponad plan o " + zl(Math.round((s - p) * 100) / 100) : " · " + Math.floor(pct + 1e-9) + "%");
   });
   return box;
 }
@@ -923,7 +929,7 @@ function goalCard(g) {
   return h("section", { className: "card debt" },
     h("div", { className: "top" }, h("h2", null, g.name), h("b", { className: "num" }, zl(have))),
     h("div", { className: "bar" }, h("i", { style: "width:" + Math.min(100, pct) + "%" })),
-    h("div", { className: "small soft" }, "z " + zl(g.target) + " · " + Math.floor(pct) + "%"),
+    h("div", { className: "small soft" }, "z " + zl(g.target) + " · " + Math.floor(pct + 1e-9) + "%"),
     h("p", null, g.done ? "Cel zakończony." : hint),
     poor && h("p", { className: "small soft" }, "Prognoza miesiąca jest na minusie, więc wpłata go powiększy. Jeśli możesz, wydłuż termin albo odłóż dopiero z dodatkowego przychodu."),
     h("div", { className: "btns" },
@@ -1055,21 +1061,31 @@ const isBill = c => (c.group === "mieszkanie" || c.group === "raty") && !c.minus
 function toPay(m) {
   const paid = (S.months[m] || {}).paid || [];
   const list = S.categories.filter(c => isBill(c) && Budzet.value(S, c, m) > 0).map(c => ({ c, v: Budzet.value(S, c, m), done: paid.includes(c.id) }));
-  return { list, done: list.filter(x => x.done).length, left: Math.round(list.reduce((a, x) => x.done ? a : a + x.v, 0) * 100) / 100 };
+  return { list, urgent: list.filter(x => !x.done && dueText(x.c, m, false)[1]).length, next: list.filter(x => !x.done && x.c.day).sort((a, b) => a.c.day - b.c.day)[0], done: list.filter(x => x.done).length, left: Math.round(list.reduce((a, x) => x.done ? a : a + x.v, 0) * 100) / 100 };
 }
+// Termin płatności w danym miesiącu. Dzień 31 w krótszym miesiącu oznacza ostatni dzień.
+function dueText(c, m, done) {
+  if (!c.day) return ["", ""];
+  const last = new Date(Number(m.slice(0, 4)), mi(m) + 1, 0).getDate(), day = Math.min(c.day, last), date = m + "-" + String(day).padStart(2, "0"), text = "do " + day + " " + OF[mi(m)];
+  if (done || m < today().slice(0, 7)) return [text, ""]; // w minionych miesiącach bez czerwonych ostrzeżeń
+  const n = Math.round((new Date(date + "T12:00") - new Date(today() + "T12:00")) / 864e5);
+  return n < 0 ? ["po terminie, było " + text, "neg"] : n === 0 ? ["dziś ostatni dzień", "due"] : n === 1 ? ["do jutra", "due"] : n <= 3 ? [text + ", za " + n + " dni", "due"] : [text, ""];
+}
+const daySelect = day => h("select", null, h("option", { value: "0" }, "bez terminu"), Array.from({ length: 31 }, (_, i) => h("option", { value: String(i + 1), selected: day === i + 1 }, "do " + (i + 1) + ". dnia miesiąca")));
 function payCard(m) {
   const count = h("span", { className: "sub" }), left = h("b");
   // Wiersze powstają raz i tylko się zmieniają, bo podmiana w trakcie dotknięcia gubiła odhaczenie
-  const lines = S.categories.filter(isBill).map(c => {
+  // Najpierw według terminu, na końcu płatności bez terminu
+  const lines = S.categories.filter(isBill).sort((a, b) => (a.day || 99) - (b.day || 99)).map(c => {
     const box = h("input", { type: "checkbox", "aria-label": "Zapłacone: " + c.name, "data-key": "pay" + c.id, onchange: e => {
       const mo = Budzet.month(S, m), was = mo.paid || [];
       mo.paid = e.target.checked ? [...was, c.id] : was.filter(id => id !== c.id); commit(true);
-    } }), sum = h("b");
+    } }), sum = h("b"), due = h("span", { className: "sub" });
     const more = moreBtn(c, m);
     more.setAttribute("data-key", "q" + c.id);
     more.title = "Zmień kwotę lub usuń";
     more.setAttribute("aria-label", "Zmień kwotę lub usuń płatność: " + c.name);
-    return { id: c.id, box, sum, row: h("div", { className: "payline", hidden: !Budzet.value(S, c, m) }, h("label", { className: "payrow" }, box, h("span", null, c.name), sum), more) };
+    return { id: c.id, c, box, sum, due, row: h("div", { className: "payline", hidden: !Budzet.value(S, c, m) }, h("label", { className: "payrow" }, box, h("span", null, h("span", { className: "pname" }, c.name), due), sum), more) };
   });
   const card = h("details", { className: "card grp pay", open: openGroups.has("pay"), ontoggle: e => { e.target.open ? openGroups.add("pay") : openGroups.delete("pay"); } },
     h("summary", { className: "ghead", "data-key": "pay" }, h("h2", null, "Do zapłaty", count), left), lines.map(x => x.row),
@@ -1085,19 +1101,21 @@ function payCard(m) {
       // Wiersz z 0 zł znika dopiero przy następnym rysowaniu, żeby lista nie uciekła spod palca
       if (now) { x.row.hidden = false; x.box.checked = now.done; }
       x.sum.textContent = zl(now ? now.v : 0);
+      const [t, cls] = dueText(x.c, m, !!now && now.done);
+      x.due.textContent = t; x.due.className = "sub " + cls;
     }
   });
   return card;
 }
 function paymentForm(m) {
   const name = h("input", { type: "text", maxLength: 60, placeholder: "Np. ubezpieczenie, rata za telefon" }), sum = moneyIn(null);
-  const left = moneyIn(null), leftBox = h("label", { hidden: true }, "Ile zostało razem do spłaty", boxed(left), h("span", { className: "small soft" }, "Dzięki temu raty skończą się same, a dług pojawi się w „Długach”. Nie znasz kwoty? Zostaw puste, wtedy rata będzie co miesiąc, aż ją usuniesz."));
+  const day = daySelect(0), left = moneyIn(null), leftBox = h("label", { hidden: true }, "Ile zostało razem do spłaty", boxed(left), h("span", { className: "small soft" }, "Dzięki temu raty skończą się same, a dług pojawi się w „Długach”. Nie znasz kwoty? Zostaw puste, wtedy rata będzie co miesiąc, aż ją usuniesz."));
   const show = () => { leftBox.hidden = kind.value !== "raty" || when.value !== "stale"; };
   const kind = h("select", { onchange: show }, h("option", { value: "mieszkanie" }, "rachunek lub opłata"), h("option", { value: "raty" }, "rata"));
   const when = h("select", { onchange: show }, h("option", { value: "raz" }, "tylko " + full(m)), h("option", { value: "stale" }, "co miesiąc, od: " + full(m)));
   smallForm("Dodaj płatność", [
     h("label", null, "Nazwa", name), h("label", null, "Kwota", boxed(sum)),
-    h("label", null, "Rodzaj", kind), h("label", null, "Kiedy", when), leftBox,
+    h("label", null, "Rodzaj", kind), h("label", null, "Kiedy", when), leftBox, h("label", null, "Termin", day),
     h("p", { className: "small soft" }, "Płatność doliczy się do budżetu i pojawi się też w grupie „Mieszkanie i rachunki” albo „Raty”.")
   ], "Dodaj", () => {
     const n = name.value.trim(), v = parse(sum.value);
@@ -1113,20 +1131,22 @@ function paymentForm(m) {
     if (old) {
       // Pozycja już była, tylko z kwotą 0 zł: dostaje wpisaną kwotę, a wcześniejsze miesiące się nie zmieniają
       if (always) {
-        const before = MONTHS.filter(x => x < m && !isClosed(x)).map(x => [x, Budzet.value(S, old, x)]);
-        old.changes = [...old.changes.filter(x => x.from < m), { from: m, amount: v }];
+        // Dawne kwoty (także przerwy, czyli 0 zł) zapisane jako zmiany od miesiąca, żeby „było…” i ↺ zostały prawdziwe
+        const steps = MONTHS.filter(x => x < m && x >= old.from).map(x => ({ from: x, amount: Budzet.defaultValue(old, x) }));
+        old.changes = [...steps, { from: m, amount: v }].map(x => ({ ...x, last: false })).filter((x, i, a) => x.amount !== (i ? a[i - 1].amount : old.amount));
         if (old.from > m) old.from = m;
         // „Co miesiąc” znaczy do końca budżetu: bez dawnego końca, przerw i wyzerowanych miesięcy
         old.to = old.was = old.gone = "";
         old.off = [];
         for (const x of MONTHS) if (x >= m && !isClosed(x) && S.months[x] && S.months[x].ov[old.id] === 0) Budzet.setValue(S, old, x, null);
-        for (const [x, was] of before) if (Budzet.value(S, old, x) !== was) Budzet.setValue(S, old, x, was);
+
       }
       if (Budzet.value(S, old, m) !== v) Budzet.setValue(S, old, m, v);
+      old.day = Number(day.value);
       const mo = S.months[m];
       if (mo && mo.paid) mo.paid = mo.paid.filter(id => id !== old.id); // dodana od nowa, więc jeszcze niezapłacona
     } else {
-      const c = addCategory({ group: kind.value, name: n, amount: v, from: m, to: always ? "" : m, debt });
+      const c = addCategory({ group: kind.value, name: n, amount: v, from: m, to: always ? "" : m, debt, day: Number(day.value) });
       if (debt !== null) Budzet.replan(S, c);
     }
     openGroups.add("pay");
@@ -1165,6 +1185,16 @@ const WHY_HIDDEN = {
   tydzien: () => "pojawi się, gdy dodasz wydatek", cel: () => "pojawi się, gdy dodasz cel", lista: () => "pojawi się po drugim miesiącu z wpisami"
 };
 const onScreen = {}; // które okienka mają teraz co pokazać
+// „Przelicz raty”: po przeliczeniu mówi prawdę o wyniku i daje się cofnąć
+function recount(c, keep) {
+  const copy = JSON.stringify(S);
+  Budzet.replan(S, c, keep, true); commit(true);
+  const d = Budzet.debts(S).find(x => x.c === c), data = S, stamp = S.saved;
+  toast(!d || Math.abs(d.planned - d.left) < .005 ? "Raty przeliczone." : d.planned < d.left ? "Raty do końca 2028 dadzą " + zl(d.planned) + ", a do spłaty jest " + zl(d.left) + "." : "Raty nadal dają więcej niż dług. Sprawdź kwotę raty.", "Cofnij", () => {
+    if (S !== data || S.saved !== stamp) return toast("W międzyczasie coś się zmieniło, więc nie mogę już cofnąć.");
+    S = Budzet.normalize(JSON.parse(copy)); commit(true);
+  });
+}
 function orderForm(v) {
   const was = binds; VIEWS[v].draw(); binds = was;
   const rows = h("div"), name = id => BOXES[v].find(x => x[0] === id)[1];
@@ -1269,7 +1299,7 @@ function drawStart() {
       list.length ? tipCard(list[0]) : h("section", { className: "card" }, "Wszystko w porządku. Nowe podpowiedzi pojawią się, gdy dopiszesz wydatki.")],
     koniec: st.live && endCard(st, list.some(t => t.id.startsWith("tempo-"))),
     pay: bills && [section("Do zapłaty", "+ Dodaj płatność", () => paymentForm(st.m)), h("button", { className: "card topay", type: "button", onclick: () => { cur = st.m; openGroups.add("pay"); go("miesiac"); const p = document.querySelector(".pay"); if (p) p.scrollIntoView({ block: "center" }); } },
-      bills.left ? h("span", null, h("b", null, "Zostało w tym miesiącu"), h("span", { className: "small soft" }, "zapłacone " + bills.done + " z " + bills.list.length)) : h("span", null, h("b", null, bills.list.length ? "✓ Rachunki i raty opłacone" : "Nie ma jeszcze płatności")),
+      bills.left ? h("span", null, h("b", null, "Zostało w tym miesiącu"), h("span", { className: "small soft" }, "zapłacone " + bills.done + " z " + bills.list.length), bills.next && (([t, cls]) => h("span", { className: "small " + (cls || "soft") }, bills.next.c.name + ": " + t + (bills.urgent > 1 ? " (pilne: " + bills.urgent + ")" : "")))(dueText(bills.next.c, st.m, false))) : h("span", null, h("b", null, bills.list.length ? "✓ Rachunki i raty opłacone" : "Nie ma jeszcze płatności")),
       h("b", null, (bills.left ? zl(bills.left) + " " : "") + "›"))],
     wpisy: recentCard,
     tydzien: weekCard(),
@@ -1725,16 +1755,13 @@ function drawDebts() {
       bind(() => { const d = D(); fill.style.width = (d.start ? Math.min(100, d.paid / d.start * 100) : 0) + "%"; });
       const open = openedDebts.has(c.id);
       const rules = open && h("div", null, drawRules(c, true));
-      // Własnych zmian raty (innych niż wyrównanie na końcu) nie kasujemy bez pytania
-      const custom = () => c.changes.some(x => x.from !== c.to);
+      // Własnych zmian raty (innych niż wyrównanie na końcu) nie kasujemy nigdy
+      const custom = () => c.changes.some(x => !x.last);
       // Usunięte raty (c.was) wracają tylko przez „Przywróć” albo „Przelicz raty”
       const again = () => { if (!custom() && !c.was) Budzet.replan(S, c); rules.replaceChildren(drawRules(c, true)); };
       const warn = h("div", { className: "warn" }, live("span", "", () => {
         const d = D(); return "Raty w budżecie dają razem " + zl(d.planned) + ", a do spłaty zostało " + zl(d.left) + "."; }),
-        h("button", { className: "btn", type: "button", onclick: () => {
-          if (custom() && !confirm("Przeliczyć raty?\n\nTwoje zmiany raty od wybranych miesięcy zostaną usunięte.")) return;
-          Budzet.replan(S, c); commit(true); toast("Raty przeliczone.");
-        } }, "Przelicz raty"));
+        h("button", { className: "btn", type: "button", onclick: () => recount(c, true) }, "Przelicz raty"));
       bind(() => { const d = D(); warn.hidden = d.byPlan || !d.rate && !d.planned && !c.was || !(d.planned > d.left + .004 || (c.to && d.planned < d.left - .004)); });
       return h("section", { className: "card debt" },
         h("div", { className: "top" }, h("h2", null, c.name), live("b", "num", () => zl(D().left))),
@@ -1755,10 +1782,10 @@ function drawDebts() {
               // Od tej kwoty będą odejmowane raty z miesięcy zamkniętych później
               moneyBox({ label: "Zostało do spłaty: " + c.name, get: () => D().left, set: v => { c.debt = Math.round((v + D().paid) * 100) / 100; again(); } }))),
             h("div", { className: "field" }, "Rata miesięczna", h("div", null,
-              moneyBox({ label: "Rata: " + c.name, get: () => c.amount, set: v => {
+              moneyBox({ label: "Rata: " + c.name, get: () => (amountNow(c) || c).amount, set: v => {
                 const d = D();
                 if (d.byPlan) c.debt = d.start; // dług zostaje ten sam, zmienia się tylko liczba rat
-                c.amount = v; again();
+                (amountNow(c) || c).amount = v; again();
               } })))),
           h("p", { className: "small soft" }, "Wpisz kwotę z banku. Ostatnia rata policzy się sama. Kolejne raty odejmą się od długu, gdy zamkniesz następne miesiące."),
           rules));
@@ -1822,15 +1849,15 @@ function drawRules(c, inDebts) {
       c.changes.map(ch => h("div", { className: "change" },
         monthSelect(ch.from, null, "Zmiana od miesiąca", v => {
           if (c.changes.some(x => x !== ch && x.from === v)) toast("Na ten miesiąc jest już zmiana kwoty.");
-          else { ch.from = v; c.changes.sort((a, b) => a.from < b.from ? -1 : 1); }
+          else { ch.from = v; ch.last = false; c.changes.sort((a, b) => a.from < b.from ? -1 : 1); }
           redo();
         }),
-        moneyBox({ label: "Nowa kwota od " + full(ch.from), get: () => ch.amount, set: v => { ch.amount = v; } }),
+        moneyBox({ label: "Nowa kwota od " + full(ch.from), get: () => ch.amount, set: v => { ch.amount = v; ch.last = false; } }),
         h("button", { className: "gear", type: "button", "aria-label": "Usuń tę zmianę kwoty", onclick: () => { c.changes = c.changes.filter(x => x !== ch); redo(); } }, viewIcon(DRAW.close)))),
       h("div", null, h("button", { className: "btn", type: "button", onclick: () => {
         const free = MONTHS.find(m => m > (c.changes.length ? c.changes[c.changes.length - 1].from : MONTHS[0]));
         if (!free) return toast("Nie ma już wolnych miesięcy.");
-        c.changes.push({ from: free, amount: c.amount }); redo();
+        c.changes.push({ from: free, amount: c.amount, last: false }); redo();
       } }, "+ Dodaj zmianę kwoty"))),
     !inDebts && c.group === "raty" && !c.minus && h("div", { className: "field" }, "Do spłaty na początku stycznia 2027 (puste = brak)", h("div", null,
       moneyBox({ label: "Kwota do spłaty: " + c.name, get: () => c.debt, set: v => { c.debt = v; }, empty: () => { c.debt = null; } }))),
@@ -1843,7 +1870,7 @@ function drawDefaults() {
     h("h1", null, "Kwoty domyślne"),
     h("section", { className: "card openc" }, h("div", null, h("b", null, "Stan początkowy"), h("div", { className: "small soft" }, "ile masz pieniędzy na początku stycznia 2027")),
       h("button", { className: "spent", type: "button", "data-key": "stan", "aria-label": "Zmień stan początkowy", onclick: () => openingForm(MONTHS[0]) }, MONTHS[0] in S.openings ? zl(S.openings[MONTHS[0]]) : "Wpisz")),
-    h("p", { className: "soft" }, "Zmiana kwoty działa we wszystkich miesiącach, w których nic nie wpisałaś ręcznie. Zamknięte miesiące zostają bez zmian."),
+    h("p", { className: "soft" }, "Zmiana kwoty działa we wszystkich miesiącach, w których nic nie wpisałaś ręcznie. Zamknięte miesiące zostają bez zmian. Gdy kwota zmienia się od wybranego miesiąca, widzisz i zmieniasz tę, która obowiązuje teraz. Pozostałe są w „Zasadach”."),
     ...GROUPS.map(g => {
       const name = h("input", { type: "text", placeholder: "Nowa kategoria", maxLength: 60, "aria-label": "Nowa kategoria w grupie " + g.name });
       const add = () => {
@@ -1861,7 +1888,7 @@ function drawDefaults() {
             h("button", { className: "gear", type: "button", "aria-expanded": String(opened.has(c.id)), "aria-label": "Zasady: " + c.name, "data-key": "z" + c.id,
               onclick: () => { opened.has(c.id) ? opened.delete(c.id) : opened.add(c.id); render(true); } }, "Zasady"),
             h("button", { className: "gear", type: "button", title: "Usuń", "aria-label": "Usuń: " + c.name, "data-key": "u" + c.id, onclick: () => deleteForm(c) }, viewIcon(DRAW.bin)),
-            !past.includes(c) ? moneyBox({ label: "Kwota domyślna: " + c.name, get: () => c.amount, set: v => { c.amount = v; } })
+            !past.includes(c) ? moneyBox({ label: "Kwota domyślna: " + c.name, get: () => (amountNow(c) || c).amount, set: v => { (amountNow(c) || c).amount = v; } })
               : canReturn(c) && h("button", { className: "gear", type: "button", "aria-label": "Przywróć: " + c.name, "data-key": "r" + c.id, onclick: () => bringBack(c) }, "Przywróć")),
           opened.has(c.id) && drawRules(c));
       return h("section", { className: "card" }, h("div", { className: "ghead" }, h("h2", null, g.name)),

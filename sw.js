@@ -1,6 +1,6 @@
 // Zapisuje pliki aplikacji w urządzeniu, żeby działała bez internetu. Nie dotyka Twoich danych.
 // Nowa wersja (zmieniony numer) pobiera się w całości albo wcale, więc pliki nigdy się nie mieszają.
-const CACHE = "budzet-domowy-v13";
+const CACHE = "budzet-domowy-v14";
 const FILES = ["./", "index.html", "style.css", "wyglad.js", "obliczenia.js", "doradca.js", "app.js", "manifest.webmanifest",
   "ikony/icon-192.png", "ikony/icon-512.png", "ikony/apple-touch-icon.png"];
 self.addEventListener("install", e =>

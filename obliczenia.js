@@ -187,25 +187,32 @@ const Budzet = (() => {
         if (s.months[m] && s.months[m].closed) paid += v; else planned += v;
       }
       const start = byPlan ? round(paid + planned) : c.debt;
-      const next = MONTHS.find(m => !(s.months[m] && s.months[m].closed));
-      list.push({ c, byPlan, start, paid: round(paid), planned: round(planned), left: Math.max(0, round(start - paid)), rate: next ? value(s, c, next) : 0 });
+      // Rata obowiązująca teraz; gdy teraz jej nie ma, najbliższa. Jednorazowe zmiany kwoty się tu nie liczą.
+      const t = new Date(), now = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0"), open = MONTHS.filter(m => !(s.months[m] && s.months[m].closed));
+      const next = open.find(m => m >= now && defaultValue(c, m) > 0) || open.find(m => defaultValue(c, m) > 0), only = open.find(m => value(s, c, m) > 0);
+      list.push({ c, byPlan, start, paid: round(paid), planned: round(planned), left: Math.max(0, round(start - paid)), rate: next ? defaultValue(c, next) : only ? value(s, c, only) : 0 });
     }
     return list;
   }
 
   // Rozkłada resztę długu na raty od pierwszego otwartego miesiąca; ostatnia rata wyrównuje
   // keep: zmiany wysokości raty zostają, dopasowuje się tylko koniec
-  function replan(s, c, keep) {
+  // exact: ręcznie wpisane kwoty ponad dług też znikają, żeby raty dały dokładnie tyle, ile zostało
+  function replan(s, c, keep, exact) {
     const d = debts(s).find(x => x.c === c);
-    const months = MONTHS.filter(m => !(s.months[m] && s.months[m].closed) && m >= c.from);
-    if (!d || !months.length || (!c.amount && d.left)) return;
+    const shut = m => !!(s.months[m] && s.months[m].closed);
+    const months = MONTHS.filter(m => !shut(m) && (m >= c.from || isOver(s, c, m))); // także kwoty wpisane ręcznie przed początkiem raty
+    if (!d || !months.length || (d.left && !c.amount && !(keep && c.changes.some(x => x.amount > 0)))) return;
     if (d.byPlan) c.debt = d.start;
     if (!keep) c.changes = [];
+    else c.changes = c.changes.filter(x => !x.last); // dawne wyrównanie ostatniej raty liczy się od nowa
     c.was = "";
     let rem = d.left;
+    const clear = end => { if (exact) for (const m of months) if (m > end && isOver(s, c, m)) delete s.months[m].ov[c.id]; };
     if (!rem) {
+      clear("");
       const i = MONTHS.indexOf(months[0]);
-      if (i) { c.to = MONTHS[i - 1]; if (c.from > c.to) c.from = ""; } else c.amount = 0;
+      if (i && shut(MONTHS[i - 1])) { c.to = MONTHS[i - 1]; if (c.from > c.to) c.from = ""; } else { c.amount = 0; c.changes = []; }
       return;
     }
     c.to = "";
@@ -213,7 +220,10 @@ const Budzet = (() => {
       const over = isOver(s, c, m), v = over ? s.months[m].ov[c.id] : defaultValue(c, m);
       if (v >= rem) {
         c.to = m;
-        if (!over && v > rem) c.changes = [...c.changes.filter(x => x.from < m), { from: m, amount: rem }];
+        if (c.from > m) c.from = m;
+        clear(m);
+        if (over && v > rem && exact) s.months[m].ov[c.id] = rem;
+        if (!over && v > rem) c.changes = [...c.changes.filter(x => x.from < m), { from: m, amount: rem, last: true }]; // last: wyrównanie ostatniej raty, nie zmiana wpisana przez użytkowniczkę
         return;
       }
       rem = round(rem - v);
@@ -243,12 +253,16 @@ const Budzet = (() => {
         throw new Error("Plik jest uszkodzony (błędna kategoria).");
       ids.add(c.id);
       const changes = (Array.isArray(c.changes) ? c.changes : []).filter(x => x && mon(x.from) && num(x.amount))
-        .map(x => ({ from: x.from, amount: x.amount })).sort((a, b) => a.from < b.from ? -1 : 1);
+        .map(x => ({ from: x.from, amount: x.amount, last: x.last })).sort((a, b) => a.from < b.from ? -1 : 1);
+      // Dane sprzed wersji 14 nie mają znacznika: wyrównanie to niższa kwota dokładnie w ostatnim miesiącu raty
+      changes.forEach((x, i) => {
+        if (typeof x.last !== "boolean") x.last = c.group === "raty" && num(c.debt) && x.from === (mon(c.was) || mon(c.to)) && x.amount < (i ? changes[i - 1].amount : c.amount);
+      });
       return {
         id: c.id, group: c.group, name: c.name, amount: c.amount, gone: mon(c.gone), was: mon(c.was), est: !!c.est, minus: !!c.minus,
         hint: typeof c.hint === "string" ? c.hint : "", from: mon(c.from), to: mon(c.to),
         off: (Array.isArray(c.off) ? c.off : []).filter(x => Number.isInteger(x) && x >= 1 && x <= 12),
-        changes, debt: num(c.debt) ? c.debt : null,
+        changes, debt: num(c.debt) ? c.debt : null, day: Number.isInteger(c.day) && c.day >= 1 && c.day <= 31 ? c.day : 0,
         track: typeof c.track === "boolean" ? c.track && c.group === "zycie" : defaultTrack(c)
       };
     });

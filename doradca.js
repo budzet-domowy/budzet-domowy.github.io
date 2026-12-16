@@ -225,7 +225,7 @@ const Doradca = (() => {
       const up = s.categories.map(c => ({ c, diff: (c.group === "przychody" ? -1 : 1) * (c.minus ? -1 : 1) * (Budzet.plan(s, c, soon.m) - Budzet.plan(s, c, m)) })).sort((a, b) => b.diff - a.diff)[0];
       add("trudny-" + soon.m, "uwaga", f.full(soon.m) + " będzie trudniejszy", "Zabraknie ok. " + zl0(-soon.left) + (up && up.diff > 0 ? ". Główny powód: „" + up.c.name + "” (" + zl0(up.diff) + (up.c.group === "przychody" ? " mniej" : " więcej") + " niż teraz)" : "") + ". " + (st.expected > 0 ? "Jeśli możesz, odłóż coś już dziś." : "Sprawdź już teraz, które płatności da się przesunąć albo zmniejszyć."), { month: soon.m, label: "Zobacz miesiąc" });
     }
-    const ends = Budzet.debts(s).filter(x => x.left && x.rate && x.c.to && x.c.to >= m && MONTHS.indexOf(x.c.to) - i <= 5).sort((a, b) => a.c.to < b.c.to ? -1 : 1)[0];
+    const ends = Budzet.debts(s).filter(x => x.left && x.rate && x.c.to && x.c.from !== x.c.to && x.c.to >= m && MONTHS.indexOf(x.c.to) - i <= 5).sort((a, b) => a.c.to < b.c.to ? -1 : 1)[0];
     if (ends) {
       const next = F[MONTHS.indexOf(ends.c.to) + 1], minus = next && next.left < 0;
       add("rata-" + ends.c.id + ends.c.to, "dobrze", "Koniec raty: " + ends.c.name, "Ostatnia rata: " + f.full(ends.c.to) + ". " + (minus
