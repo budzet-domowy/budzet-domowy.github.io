@@ -179,9 +179,11 @@ const Doradca = (() => {
     }
     // Stały minus w planie to nie alarm: raz w miesiącu, spokojnie i z uczciwą skalą
     if (!st.closed && !st.after && st.expected < 0) {
-      const all = sum(ways(s, R, day), w => w.eff), end = forecast(s, R, day).rows[MONTHS.indexOf(m)].cum;
+      const all = sum(ways(s, R, day), w => w.eff), extra = sum(s.categories, c => Budzet.extraAt(s, c, m)), end = forecast(s, R, day).rows[MONTHS.indexOf(m)].cum;
       // Minus miesiąca pokryty pieniędzmi, które już są: spokojniejszy tekst
       if (Budzet.hasOpening(s) && end >= 0) add("minus-" + m, "info", f.full(m) + ": wydasz o " + zl0(-st.expected) + " więcej, niż wpłynie", "Pokryją to pieniądze, które masz na początku miesiąca. Na koniec zostanie ok. " + zl0(end) + ".", { go: "tabela", label: "Zobacz kolejne miesiące" });
+      else if (extra > 0) add("minus-" + m, "info", f.full(m) + ": wydasz o " + zl0(-st.expected) + " więcej, niż wpłynie",
+        (st.expected + extra >= 0 ? "To przez nadpłatę lub wcześniejszą spłatę długu" : "Część tego to nadpłata lub wcześniejsza spłata długu") + " (" + zl0(extra) + "). Sprawdź, czy masz na nią odłożone pieniądze.", { go: "dlugi", label: "Zobacz długi" });
       else
       add("minus-" + m, "info", f.full(m) + (st.expected < st.planned - 1 ? ": prognoza to minus " + zl0(-st.expected) : ": plan zakłada minus " + zl0(-st.planned)), (all >= -st.expected ? "Da się go pokryć oszczędnościami z listy „Gdzie przyoszczędzić”." : all ? "Drobne oszczędności dałyby ok. " + zl(all) + ", więc same nie wystarczą. Więcej zmienią rachunki, raty albo dodatkowy przychód." : "Sprawdź rachunki, raty i możliwy dodatkowy przychód.") +
         (st.expected < st.planned - 1 ? " Przez wydatki ponad plan minus wzrósł o " + zl0(st.planned - st.expected) + "." : "") + " Jeśli może zabraknąć na ratę, zapytaj wierzyciela o przesunięcie jeszcze przed terminem.", { go: "doradca", label: "Gdzie oszczędzić" },
@@ -268,7 +270,7 @@ const Doradca = (() => {
   // Dla skali: trzy największe pozycje i przychody, każda zmieniona o 5%
   function scale(s, R, day) {
     const st = state(s, R, day), five = v => Math.round(v * .05);
-    const big = s.categories.filter(c => c.group !== "przychody" && !c.minus && !KEEP.test(c.name)).map(c => ({ name: c.name, v: Budzet.plan(s, c, st.m) })).sort((a, b) => b.v - a.v).slice(0, 3).filter(x => five(x.v) >= 10);
+    const big = s.categories.filter(c => c.group !== "przychody" && !c.minus && !KEEP.test(c.name)).map(c => ({ name: c.name, v: Budzet.plan(s, c, st.m) - Budzet.extraAt(s, c, st.m) })).sort((a, b) => b.v - a.v).slice(0, 3).filter(x => five(x.v) >= 10);
     return [...big.map(x => ({ name: x.name, text: "5% mniej", v: five(x.v) })), ...(st.row.sum.przychody ? [{ name: "Przychody", text: "5% więcej", v: five(st.row.sum.przychody) }] : [])];
   }
   return { state, incomplete, entered, complete, report, forecast, tips, ways, hundred, scale, canBuy };

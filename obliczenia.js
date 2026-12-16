@@ -346,6 +346,8 @@ const Budzet = (() => {
   }
   // Nadpłaty, które są w budżecie
   const extras = (s, c) => (c.extras || []).filter(x => isOver(s, c, x.m) || !!(s.months[x.m] && s.months[x.m].closed));
+  // Ile w tej kwocie jest ponad zwykłą ratę
+  const extraAt = (s, c, m) => extras(s, c).some(x => x.m === m) ? Math.max(0, round(value(s, c, m) - baseValue(s, c, m))) : 0;
   // Bank policzył inną kwotę całkowitej spłaty niż wpisana: v to cała kwota tego miesiąca
   function fixPayoff(s, c, m, v) {
     const x = extras(s, c).find(x => x.m === m && x.all), rest = extras(s, c).reduce((a, y) => y !== x && y.m === m ? a + y.amount : a, 0);
@@ -405,7 +407,7 @@ const Budzet = (() => {
     }
     const open = MONTHS.find(m => !(s.months[m] && s.months[m].closed));
     if (c.end && c.end >= open) { c.to = c.end; c.changes = c.changes.filter(x => !x.last); return; }
-    if (back || !own() || !debts(s).find(x => x.c === c).planned) replan(s, c, own());
+    replan(s, c, own());
   }
 
   // Sprawdza i porządkuje dane z pliku lub pamięci; błędny plik zgłasza wyjątkiem.
@@ -522,5 +524,5 @@ const Budzet = (() => {
     for (const g in t) t[g].forEach((name, i) => categories.push({ id: g + "-" + i, group: g, name, amount: 0 }));
     return normalize({ app: "budzet-domowy", categories, months: {} });
   }
-  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, payOff, refit, loan, afterExtra, overpay, extras, undoExtra, fixPayoff, normalize, template };
+  return { VERSION, MONTHS, YEARS, LAST, planEnd, reach, GROUPS, defaultValue, baseValue, isOver, plan, value, tracked, spent, started, fromExpenses, putExpense, removeExpense, income, fromIncomes, putIncome, removeIncome, touch, hasOpening, openAt, needOf, isDate, balance, saved, savings, simulate, month, setValue, close, reopen, calc, debts, replan, payOff, refit, loan, afterExtra, overpay, extras, undoExtra, extraAt, fixPayoff, normalize, template };
 })();
